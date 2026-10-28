@@ -232,6 +232,13 @@ for date in "${dates[@]}"; do
                  OUT=$OUTREL/reports/$rpt.csv.tmp bash $CMP \
                  && mv $OUTREL/reports/$rpt.csv.tmp $OUTREL/reports/$rpt.csv" | sed 's/^/    /'
         fi
+        # $rpt is the finest report ending on $prev; move coarser ones (X_to_$prev,
+        # X older than $date, e.g. from a weekly pass) to reports/superseded/.
+        have_report "$rpt" && ctr "mkdir -p $OUTREL/reports/superseded
+            for f in $OUTREL/reports/*_to_$prev.csv; do
+                b=\${f##*/}
+                [[ -e \$f && \${b%%_to_*} < $date ]] && mv \$f $OUTREL/reports/superseded/ && echo superseded \$b
+            done; true" | sed 's/^/    /'
         [[ "$prev" == "$KEEP_HASHES" ]] || ctr "rm -rf $OUTREL/hashes/$prev"   # prev's hashes are done (were the "after")
     fi
     prev="$date"
