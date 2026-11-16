@@ -214,6 +214,13 @@ for date in "${dates[@]}"; do
     if have_snapshot "$date"; then
         log "=== $date : snapshot present, skipping load ==="
     else
+        # A failed unload can leave an empty date dir: skip it, so the next
+        # report spans the gap (as for a day with no dir at all).
+        check_mount
+        if ! compgen -G "$CELL_MOUNT/$date/*.bak" >/dev/null; then
+            log "=== $date : no .bak on the mount (failed unload?), skipping ==="
+            continue
+        fi
         load_and_snapshot "$date"
     fi
 
