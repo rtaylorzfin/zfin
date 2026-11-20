@@ -41,6 +41,7 @@
 #   -l, --local-unloads DIR host stage dir, bind-mounted     (LOCAL_UNLOADS; dumps go in its _sweep/)
 #       --ctr-unloads DIR   container view of that stage dir (CTR_UNLOADS; /opt/zfin/unloads/db)
 #       --min-free-gb N     abort if free space drops below  (MIN_FREE_GB; 8)
+#       --mount-wait-hours N  if the mount drops, wait this long for a remount (MOUNT_WAIT_HOURS; 24)
 #   -o, --outrel DIR        output dir relative to repo root (OUTREL; build/db-load-comparison/series)
 #   -h, --help              show this help
 #
@@ -62,6 +63,7 @@ START="${START:-}"
 DATES="${DATES:-}"
 FORWARD="${FORWARD:-0}"
 MIN_FREE_GB="${MIN_FREE_GB:-8}"
+MOUNT_WAIT_HOURS="${MOUNT_WAIT_HOURS:-24}"
 OUTREL="${OUTREL:-build/db-load-comparison/series}"
 
 usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"; }
@@ -77,6 +79,7 @@ while [[ $# -gt 0 ]]; do
         -l|--local-unloads) LOCAL_UNLOADS="$2"; shift 2;;
         --ctr-unloads)      CTR_UNLOADS="$2"; shift 2;;
         --min-free-gb)      MIN_FREE_GB="$2"; shift 2;;
+        --mount-wait-hours) MOUNT_WAIT_HOURS="$2"; shift 2;;
         -o|--outrel)        OUTREL="$2"; shift 2;;
         -h|--help)          usage; exit 0;;
         *) echo "unknown option: $1 (try --help)" >&2; exit 2;;
@@ -92,11 +95,22 @@ IDX="server_apps/DB_maintenance/postgres/build_churn_index.sh"
 
 log() { echo "[$(date '+%H:%M:%S')] $*"; }
 die() { echo "ERROR: $*" >&2; exit 1; }
-# Fail fast when the dump mount is missing or has dropped: a dead sshfs mount
-# errors or hangs on access, which otherwise surfaces mid-run as a stall.
+# Check the dump mount before reading it: a dead sshfs mount errors or hangs on
+# access. If it has dropped, wait (up to MOUNT_WAIT_HOURS) for it to be
+# remounted, so an overnight drop pauses the sweep instead of ending it.
+# Non-empty, not just readable: an unmounted mount point is an empty dir, and
+# would otherwise make every day look like a failed unload (no .bak).
+mount_ok() { timeout -k 5 15 find "$CELL_MOUNT" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null | grep -q .; }
 check_mount() {
-    timeout 15 ls "$CELL_MOUNT" >/dev/null 2>&1 \
-        || die "cannot read $CELL_MOUNT (missing, or the sshfs mount dropped?); remount it or pass --mount <dir>"
+    mount_ok && return 0
+    log "cannot read $CELL_MOUNT (sshfs mount dropped?); waiting up to ${MOUNT_WAIT_HOURS}h for a remount..."
+    local waited=0
+    until mount_ok; do
+        (( waited >= MOUNT_WAIT_HOURS * 60 )) \
+            && die "cannot read $CELL_MOUNT after ${MOUNT_WAIT_HOURS}h; remount it or pass --mount <dir>"
+        sleep 60; waited=$((waited + 1))
+    done
+    log "$CELL_MOUNT is readable again after ${waited} min; continuing"
 }
 free_gb() { df -BG --output=avail / | tail -1 | tr -dc '0-9'; }
 require_disk() {
@@ -143,8 +157,13 @@ load_and_snapshot() {
     # Staged under a private _sweep/ subdir: the stage dir also holds other people's
     # dumps under the same <date> names, which must be neither overwritten nor removed.
     mkdir -p "$LOCAL_UNLOADS/_sweep/$date"
-    with_heartbeat "copying $date" cp -f "$bak" "$LOCAL_UNLOADS/_sweep/$date/$bakname" \
-        || die "copy failed for $date"
+    local try
+    for try in 1 2 3; do                       # a mid-copy mount drop: wait for it, retry
+        with_heartbeat "copying $date" cp -f "$bak" "$LOCAL_UNLOADS/_sweep/$date/$bakname" && break
+        [[ $try == 3 ]] && die "copy failed for $date"
+        log "[$date] copy failed (try $try); checking the mount and retrying"
+        check_mount
+    done
 
     log "[$date] loading into DB — drop + pg_restore (~15 min)..."
     with_heartbeat "loading $date" \
