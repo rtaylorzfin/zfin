@@ -14,6 +14,7 @@ import org.zfin.marker.agr.AuthorStringParserTest;
 import org.zfin.database.DatabaseServiceTest;
 import org.zfin.datatransfer.ensembl.EnsemblGeneMatcherTest;
 import org.zfin.datatransfer.ensembl.EnsemblInputFilesTest;
+import org.zfin.datatransfer.ensembl.EnsemblReleaseTest;
 import org.zfin.datatransfer.ensembl.EnsemblTypeRulesTest;
 import org.zfin.datatransfer.go.GafErrorSummaryTest;
 import org.zfin.datatransfer.go.GafJobEntryFormattersTest;
@@ -121,6 +122,7 @@ import org.zfin.util.*;
         ListFormatterTest.class,
         EnsemblGeneMatcherTest.class,
         EnsemblInputFilesTest.class,
+        EnsemblReleaseTest.class,
         EnsemblTranscriptBiotypeMappingTest.class,
         EnsemblTypeRulesTest.class,
         MailTest.class,

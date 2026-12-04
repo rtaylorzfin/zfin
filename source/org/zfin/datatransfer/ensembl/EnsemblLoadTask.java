@@ -1,0 +1,475 @@
+package org.zfin.datatransfer.ensembl;
+
+import lombok.extern.log4j.Log4j2;
+import org.hibernate.Session;
+import org.zfin.datatransfer.ensembl.EnsemblGeneMatcher.*;
+import org.zfin.datatransfer.ensembl.EnsemblLoadReport.AssemblyRun;
+import org.zfin.datatransfer.ensembl.EnsemblReleaseCheck.AssemblyCheck;
+import org.zfin.datatransfer.ensembl.EnsemblReleaseCheck.Status;
+import org.zfin.datatransfer.service.DownloadService;
+import org.zfin.framework.HibernateUtil;
+import org.zfin.ontology.datatransfer.AbstractScriptWrapper;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URL;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.security.MessageDigest;
+import java.sql.Connection;
+import java.util.*;
+import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
+
+/**
+ * The weekly Ensembl load ({@code Load-Ensembl_w}): ENSDARGs and ENSDARTs of the current assemblies, in one run.
+ * It replaces {@code Load-Ensembl-Mapping} and {@code Load-Ensembl-Transcripts-z12ab-z12tu-z13ab}.
+ *
+ * <p>Steps, per run: (0) the release check ({@link EnsemblReleaseCheck}) against Ensembl's {@code species.json};
+ * (1) download of {@code xref.tsv.gz} and {@code cdna.fa.bgz} of each assembly, checked against the folder's
+ * {@code md5sum.txt}; (2) reading; (3, 4) the ZFIN side and the matcher ({@link EnsemblGeneMatcher}); (5) gene links
+ * ({@link EnsemblGeneLoader}), stopped by the removal cap; (6) transcripts ({@link EnsemblTranscriptLoader});
+ * (7) the reports ({@link EnsemblLoadReport}) and {@code ensembl_load_gene_result}; (8) the record in
+ * {@code load_file_log}. Each assembly is one transaction; {@code DRY_RUN} rolls it back.
+ *
+ * <p>Environment (the Jenkins job's parameters):
+ * <ul>
+ *   <li>{@code DRY_RUN}: anything but {@code false} reports and writes nothing (default).</li>
+ *   <li>{@code MAX_REMOVALS}: percent of the load's own links per assembly; removals at or above it abort and roll
+ *   back that assembly. Default 10.</li>
+ *   <li>{@code RUN_MODE}: {@code EVERY_RUN} (default) matches every run and downloads only when needed;
+ *   {@code ON_NEW_RELEASE} does nothing unless an assembly has a release not yet processed.</li>
+ *   <li>{@code ASSEMBLY}: optional, one assembly (GRCz12ab or z12ab).</li>
+ *   <li>{@code BIOTYPE_OVERRIDES}: optional, {@code biotype=ZFIN type,...} for transcript biotypes without a type.</li>
+ *   <li>{@code FROZEN_INPUT_DIR}: the directory with the frozen NCBI history and the z11 to z12 mapping.</li>
+ *   <li>{@code DOWNLOAD_DIR}: where Ensembl's files are kept between runs.</li>
+ *   <li>{@code GENE2ENSEMBL_FILE}: optional, an already extracted gene2ensembl (else NCBI's is downloaded).</li>
+ *   <li>{@code ENSEMBL_SPECIES_JSON}: optional, a local species.json for the release check (else the live one).</li>
+ * </ul>
+ * Writes {@code ensembl_load_report.html}, {@code ensembl_load_report.csv} and {@code ensembl_load_summary.txt}.
+ */
+@Log4j2
+public class EnsemblLoadTask extends AbstractScriptWrapper {
+
+    public static final String GENE2ENSEMBL_URL = "https://ftp.ncbi.nlm.nih.gov/gene/DATA/gene2ensembl.gz";
+    static final String HISTORY_FILE = "ncbi-ensembl-xref-history.tsv";
+    static final String HISTORY_SOURCES = "ncbi-ensembl-xref-history.sources.tsv";
+    static final String MAPPING_FILE = "z11_z12_mapping_v3.csv";
+
+    enum RunMode {EVERY_RUN, ON_NEW_RELEASE}
+
+    private final boolean dryRun;
+    private final int maxRemovals;
+    private final RunMode runMode;
+    private final String assemblyFilter;
+    private final Map<String, String> biotypeOverrides;
+    private final Path frozenDir;
+    private final Path downloadDir;
+    private final Path gene2ensemblFile;
+    private final Path speciesJson;
+    private final Path outputDirectory;
+
+    EnsemblLoadTask(boolean dryRun, int maxRemovals, RunMode runMode, String assemblyFilter, Map<String, String> biotypeOverrides,
+                    Path frozenDir, Path downloadDir, Path gene2ensemblFile, Path speciesJson, Path outputDirectory) {
+        this.dryRun = dryRun;
+        this.maxRemovals = maxRemovals;
+        this.runMode = runMode;
+        this.assemblyFilter = assemblyFilter;
+        this.biotypeOverrides = biotypeOverrides;
+        this.frozenDir = frozenDir;
+        this.downloadDir = downloadDir;
+        this.gene2ensemblFile = gene2ensemblFile;
+        this.speciesJson = speciesJson;
+        this.outputDirectory = outputDirectory;
+    }
+
+    public static void main(String[] args) throws IOException {
+        int max;
+        try {
+            String v = env("MAX_REMOVALS");
+            max = v.isEmpty() ? 10 : Integer.parseInt(v);
+        } catch (NumberFormatException e) {
+            max = -1;
+        }
+        if (max < 0 || max > 100) {
+            fail("MAX_REMOVALS must be a whole percentage from 0 to 100");
+        }
+        RunMode mode;
+        try {
+            mode = env("RUN_MODE").isEmpty() ? RunMode.EVERY_RUN : RunMode.valueOf(env("RUN_MODE"));
+        } catch (IllegalArgumentException e) {
+            mode = null;
+            fail("RUN_MODE must be EVERY_RUN or ON_NEW_RELEASE");
+        }
+        Path out = Paths.get(".").toAbsolutePath().normalize();
+        EnsemblLoadTask task = new EnsemblLoadTask(!"false".equalsIgnoreCase(env("DRY_RUN")), max, mode, env("ASSEMBLY"),
+                parseOverrides(env("BIOTYPE_OVERRIDES")),
+                env("FROZEN_INPUT_DIR").isEmpty() ? out.resolve("ensembl_frozen") : Paths.get(env("FROZEN_INPUT_DIR")),
+                env("DOWNLOAD_DIR").isEmpty() ? out.resolve("ensembl_downloads") : Paths.get(env("DOWNLOAD_DIR")),
+                env("GENE2ENSEMBL_FILE").isEmpty() ? null : Paths.get(env("GENE2ENSEMBL_FILE")),
+                env("ENSEMBL_SPECIES_JSON").isEmpty() ? null : Paths.get(env("ENSEMBL_SPECIES_JSON")), out);
+        task.initAll();
+        boolean ok = task.run();
+        System.exit(ok ? 0 : 1);
+    }
+
+    static Map<String, String> parseOverrides(String text) {
+        Map<String, String> overrides = new LinkedHashMap<>();
+        for (String pair : text.split(",")) {
+            if (pair.isBlank()) {
+                continue;
+            }
+            String[] parts = pair.split("=", 2);
+            if (parts.length != 2 || parts[0].isBlank() || parts[1].isBlank()) {
+                fail("BIOTYPE_OVERRIDES entries must look like biotype=ZFIN type, got '" + pair + "'");
+            }
+            overrides.put(parts[0].trim(), parts[1].trim());
+        }
+        return overrides;
+    }
+
+    private static String env(String name) {
+        String value = System.getenv(name);
+        return value == null ? "" : value.trim();
+    }
+
+    private static void fail(String message) {
+        System.err.println(message);
+        System.exit(1);
+    }
+
+    /** @return false when the run did not complete cleanly (an assembly aborted at the cap, or one was missing) */
+    boolean run() throws IOException {
+        log.info("Ensembl load: dryRun=" + dryRun + " maxRemovals=" + maxRemovals + "% mode=" + runMode
+                + " assembly=" + (assemblyFilter.isEmpty() ? "(all)" : assemblyFilter));
+        Files.createDirectories(downloadDir);
+        Session session = HibernateUtil.currentSession();
+        session.beginTransaction();
+        List<EnsemblDatabase.Assembly> tracked = new ArrayList<>();
+        EnsemblDatabase.Publications[] pubs = new EnsemblDatabase.Publications[1];
+        Map<String, String> lastLoaded = new TreeMap<>();
+        try {
+            session.doWork(c -> {
+                for (EnsemblDatabase.Assembly a : EnsemblDatabase.trackedAssemblies(c)) {
+                    if (assemblyFilter.isEmpty() || assemblyFilter.equals(a.name()) || assemblyFilter.equals(a.code())) {
+                        tracked.add(a);
+                    }
+                }
+                pubs[0] = EnsemblDatabase.publications(c);
+                for (EnsemblDatabase.Assembly a : tracked) {
+                    String accession = EnsemblReleaseCheck.genbankAccession(a.gcfIdentifier());
+                    String last = accession == null ? null : EnsemblDatabase.lastRelease(c, accession);
+                    if (last != null) {
+                        lastLoaded.put(a.name(), last);
+                    }
+                }
+            });
+        } finally {
+            session.getTransaction().rollback();
+        }
+        if (tracked.isEmpty()) {
+            throw new IllegalStateException("No tracked assembly" + (assemblyFilter.isEmpty() ? "" : " named " + assemblyFilter));
+        }
+
+        // step 0: the release check
+        EnsemblSpeciesManifest manifest = readManifest();
+        Map<String, String> trackedIds = new TreeMap<>();
+        tracked.forEach(a -> trackedIds.put(a.name(), a.gcfIdentifier()));
+        EnsemblReleaseCheck.Result check = EnsemblReleaseCheck.check(manifest, trackedIds, lastLoaded);
+        List<String> releaseLines = new ArrayList<>();
+        for (AssemblyCheck c : check.checks()) {
+            releaseLines.add(c.assembly() + ": " + c.status() + ", Ensembl's newest release " + c.latest() + ", last processed " + c.lastLoaded());
+        }
+        List<AssemblyRun> runs = new ArrayList<>();
+        EnsemblLoadReport.RunInfo[] info = new EnsemblLoadReport.RunInfo[1];
+        Map<String, Integer> unmappedBiotypes = new TreeMap<>();
+        boolean complete = true;
+
+        if (runMode == RunMode.ON_NEW_RELEASE && !check.anyNewRelease()) {
+            releaseLines.add("RUN_MODE ON_NEW_RELEASE and no new Ensembl release: nothing to do.");
+            info[0] = info(pubs[0], releaseLines, check.untracked(), "(not read)", unmappedBiotypes);
+            EnsemblLoadReport.write(outputDirectory, info[0], runs);
+            return true;
+        }
+
+        NcbiEnsemblEvidence g2e = null;
+        NcbiEnsemblEvidence frozen = null;
+        Z11Z12Mapping mapping = null;
+        List<String> frozenLines = new ArrayList<>();
+        for (AssemblyCheck c : check.checks()) {
+            AssemblyRun run = new AssemblyRun();
+            run.assembly = EnsemblDatabase.code(c.assembly());
+            run.release = c.latest();
+            run.maxRemovals = maxRemovals;
+            runs.add(run);
+            if (c.status() == Status.NOT_IN_MANIFEST) {
+                run.status = "SKIPPED";
+                run.note = "Ensembl's species.json has no release for " + c.assembly() + " (" + c.accession() + ")";
+                complete = false;
+                continue;
+            }
+            EnsemblDatabase.Assembly assembly = tracked.stream().filter(a -> a.name().equals(c.assembly())).findFirst().orElseThrow();
+            try {
+                // steps 1 and 2: files
+                Path xrefFile = fetch(c, assembly, "xref.tsv.gz", c.release().xrefPath());
+                Path cdnaFile = fetch(c, assembly, "cdna.fa.bgz", c.release().cdnaPath());
+                EnsemblXrefFile xref = EnsemblXrefFile.read(xrefFile);
+                EnsemblTranscriptFastaFile fasta = EnsemblTranscriptFastaFile.read(cdnaFile);
+                if (fasta.entries().isEmpty()) {
+                    throw new IllegalStateException(cdnaFile + " has no usable transcripts");
+                }
+                if (!fasta.assembly().equals(assembly.name())) {
+                    throw new IllegalStateException(cdnaFile + " is for " + fasta.assembly() + ", expected " + assembly.name());
+                }
+                run.ensemblTranscripts = fasta.entries().size();
+                NcbiEnsemblEvidence evidence;
+                if (assembly.code().equals("z12tu")) {
+                    if (frozen == null) {
+                        frozen = FrozenNcbiEnsemblHistory.read(frozenFile(HISTORY_FILE), "z12tu");
+                    }
+                    evidence = frozen;
+                } else {
+                    if (g2e == null) {
+                        g2e = Gene2EnsemblFile.read(gene2ensembl(), Gene2EnsemblFile.ZEBRAFISH_TAXON);
+                    }
+                    evidence = g2e;
+                }
+                if (mapping == null) {
+                    mapping = Z11Z12Mapping.read(frozenFile(MAPPING_FILE));
+                    frozenLines.addAll(frozenInputLines());
+                }
+                final Z11Z12Mapping theMapping = mapping;
+                final NcbiEnsemblEvidence theEvidence = evidence;
+                session.beginTransaction();
+                try {
+                    session.doWork(conn -> process(conn, assembly, pubs[0], run, c, xref, fasta, theEvidence, theMapping,
+                            xrefFile, cdnaFile, unmappedBiotypes));
+                    if (dryRun || run.status.equals("ABORTED_CAP")) {
+                        session.getTransaction().rollback();
+                    } else {
+                        session.getTransaction().commit();
+                    }
+                } catch (RuntimeException e) {
+                    session.getTransaction().rollback();
+                    throw e;
+                }
+                if (run.status.equals("ABORTED_CAP")) {
+                    complete = false;
+                }
+            } catch (IOException | RuntimeException e) {
+                log.error("Ensembl load failed for " + c.assembly(), e);
+                run.status = "FAILED";
+                run.note = e.toString();
+                complete = false;
+            }
+        }
+        info[0] = info(pubs[0], releaseLines, check.untracked(), g2e == null ? "gene2ensembl not read" : g2e.description(), unmappedBiotypes);
+        EnsemblLoadReport.RunInfo full = new EnsemblLoadReport.RunInfo(info[0].dryRun(), info[0].runMode(), info[0].maxRemovals(),
+                info[0].publication(), info[0].managed(), info[0].releaseLines(), info[0].untracked(), frozenLines, info[0].ncbiEvidence(),
+                unmappedBiotypes);
+        EnsemblLoadReport.write(outputDirectory, full, runs);
+        log.info("Ensembl load finished: complete=" + complete);
+        return complete;
+    }
+
+    private EnsemblLoadReport.RunInfo info(EnsemblDatabase.Publications pubs, List<String> releaseLines, List<String> untracked,
+                                           String ncbiEvidence, Map<String, Integer> unmapped) {
+        return new EnsemblLoadReport.RunInfo(dryRun, runMode.name(), maxRemovals, pubs.attribution(), pubs.managed(), releaseLines,
+                untracked, List.of(), ncbiEvidence, unmapped);
+    }
+
+    /** Steps 3 to 8 for one assembly, inside the caller's transaction. */
+    private void process(Connection conn, EnsemblDatabase.Assembly assembly, EnsemblDatabase.Publications pubs, AssemblyRun run,
+                         AssemblyCheck check, EnsemblXrefFile xref, EnsemblTranscriptFastaFile fasta, NcbiEnsemblEvidence evidence,
+                         Z11Z12Mapping mapping, Path xrefFile, Path cdnaFile, Map<String, Integer> unmappedBiotypes) throws java.sql.SQLException {
+        EnsemblGeneMatcher.Input input = EnsemblDatabase.matcherInput(conn, assembly, pubs, fasta.geneBiotypes(), xref, evidence, mapping);
+        Result result = EnsemblGeneMatcher.match(input);
+        run.input = input;
+        run.result = result;
+        EnsemblLoadReport.addGeneRows(run);
+        if (dryRun) {
+            run.status = "DRY_RUN";
+        }
+        if (result.exceedsRemovalCap(maxRemovals)) {
+            run.status = "ABORTED_CAP";
+            run.note = String.format("%d removals = %.2f%% of %d owned links, at or above MAX_REMOVALS %d%%. Rolled back; nothing was written for this assembly.",
+                    result.removals().size(), result.removalPercent(), result.ownedLinks(), maxRemovals);
+            return;
+        }
+        run.counts = EnsemblGeneLoader.apply(conn, assembly, pubs, result);
+
+        // step 6: transcripts of the genes that carry an ENSDARG, held where the matcher rejected the gene
+        Map<String, Set<String>> loaded = new TreeMap<>();
+        for (String pair : result.transcriptPairs()) {
+            String[] p = pair.split("\\|");
+            loaded.computeIfAbsent(p[0], k -> new TreeSet<>()).add(p[1]);
+        }
+        Map<String, Set<String>> held = new TreeMap<>();
+        for (PairResult p : result.pairs()) {
+            if (!loaded.containsKey(p.ensdarg())) {
+                held.computeIfAbsent(p.ensdarg(), k -> new TreeSet<>()).add(p.zdbId());
+            }
+        }
+        Map<String, String> types = new HashMap<>(), symbols = new HashMap<>();
+        input.zfinGenes().forEach((k, g) -> {
+            types.put(k, g.type());
+            symbols.put(k, g.symbol());
+        });
+        try {
+            EnsemblTranscriptLoader.load(conn, assembly, pubs.attribution(), fasta, loaded, held, types, symbols, biotypeOverrides,
+                    run.rows, run.transcriptCounts, unmappedBiotypes);
+            run.geneResultRows = EnsemblResultWriter.write(conn, assembly, input, result, xref);
+            if (!dryRun) {
+                record(conn, assembly, check, xrefFile, run.assembly + " xref", check.release().xrefPath());
+                record(conn, assembly, check, cdnaFile, run.assembly + ", " + fasta.entries().size() + " transcripts", check.release().cdnaPath());
+            }
+        } catch (java.sql.SQLException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    // ---------------------------------------------------------------- files
+
+    private EnsemblSpeciesManifest readManifest() throws IOException {
+        if (speciesJson != null) {
+            try (InputStream in = Files.newInputStream(speciesJson)) {
+                return EnsemblSpeciesManifest.read(in);
+            }
+        }
+        HttpURLConnection conn = (HttpURLConnection) URI.create(EnsemblSpeciesManifest.SPECIES_URL).toURL().openConnection();
+        conn.setConnectTimeout(60000);
+        conn.setReadTimeout(120000);
+        try (InputStream in = conn.getInputStream()) {
+            return EnsemblSpeciesManifest.read(in);   // stops after the Danio_rerio entry; the rest is never read
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static String base(String relativePath) {
+        return EnsemblSpeciesManifest.BASE_URL + relativePath;
+    }
+
+    /** The file in the download directory, fetched and md5-checked against the release folder's md5sum.txt if it is not already there. */
+    private Path fetch(AssemblyCheck c, EnsemblDatabase.Assembly assembly, String name, String relativePath) throws IOException {
+        Path local = downloadDir.resolve(assembly.code() + "." + name);
+        String expected = expectedMd5(c.release(), name);
+        if (Files.isRegularFile(local) && md5(local).equals(expected)) {
+            return local;
+        }
+        log.info("Downloading " + base(relativePath));
+        new DownloadService().downloadFileIfChanged(local.toFile(), new URL(base(relativePath)));
+        String got = md5(local);
+        if (!got.equals(expected)) {
+            throw new IOException(local + ": md5 " + got + " is not the " + expected + " in " + base(c.release().folder()) + "md5sum.txt");
+        }
+        return local;
+    }
+
+    private String expectedMd5(EnsemblSpeciesManifest.Release release, String name) throws IOException {
+        URL url = new URL(base(release.folder() + "md5sum.txt"));
+        try (var in = url.openStream()) {
+            for (String line : new String(in.readAllBytes()).split("\n")) {
+                String[] parts = line.trim().split("\\s+");
+                if (parts.length == 2 && parts[1].equals(name)) {
+                    return parts[0];
+                }
+            }
+        }
+        throw new IOException(url + " has no " + name);
+    }
+
+    private Path gene2ensembl() throws IOException {
+        if (gene2ensemblFile != null) {
+            return gene2ensemblFile;
+        }
+        Path local = downloadDir.resolve("gene2ensembl.gz");
+        log.info("Downloading " + GENE2ENSEMBL_URL);
+        new DownloadService().downloadFileIfChanged(local.toFile(), new URL(GENE2ENSEMBL_URL));
+        return local;
+    }
+
+    private Path frozenFile(String name) {
+        Path plain = frozenDir.resolve(name);
+        if (Files.isRegularFile(plain)) {
+            return plain;
+        }
+        Path gz = frozenDir.resolve(name + ".gz");
+        if (Files.isRegularFile(gz)) {
+            return gz;
+        }
+        throw new IllegalStateException("Frozen input " + name + " is not in " + frozenDir + " (set FROZEN_INPUT_DIR)");
+    }
+
+    /** The frozen inputs' md5s, and the sources file (Jenkins job, build and md5 of each NCBI snapshot) for the report header. */
+    private List<String> frozenInputLines() throws IOException {
+        List<String> lines = new ArrayList<>();
+        for (Path p : List.of(frozenFile(HISTORY_FILE), frozenFile(MAPPING_FILE))) {
+            lines.add(p.getFileName() + " md5 " + md5(p) + " (" + Files.size(p) + " bytes)");
+        }
+        Path sources = frozenDir.resolve(HISTORY_SOURCES);
+        if (Files.isRegularFile(sources)) {
+            lines.add(HISTORY_SOURCES + " (md5 " + md5(sources) + "):");
+            Files.readAllLines(sources).forEach(l -> lines.add("    " + l.replace('\t', ' ')));
+        } else {
+            lines.add(HISTORY_SOURCES + " is not in the frozen input directory");
+        }
+        return lines;
+    }
+
+    static String md5(Path file) throws IOException {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("MD5");
+            try (InputStream in = Files.newInputStream(file)) {
+                byte[] buffer = new byte[1 << 16];
+                for (int n; (n = in.read(buffer)) > 0; ) {
+                    digest.update(buffer, 0, n);
+                }
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Step 8: logs the file against the load's load_file, so the release counts as processed once this transaction commits. */
+    private void record(Connection c, EnsemblDatabase.Assembly assembly, AssemblyCheck check, Path file, String notes, String relativePath) throws java.sql.SQLException {
+        String source = base(relativePath);
+        try (var ins = c.prepareStatement("""
+                insert into load_file (lf_ld_id, lf_source)
+                select ld_id, ? from load where ld_name = ?
+                on conflict (lf_ld_id, lf_source) do nothing""")) {
+            ins.setString(1, source);
+            ins.setString(2, EnsemblDatabase.LOAD_NAME);
+            ins.executeUpdate();
+        }
+        try (var ins = c.prepareStatement("""
+                insert into load_file_log (lfl_load_name, lfl_filename, lfl_source, lfl_date, lfl_size, lfl_md5, lfl_path,
+                                           lfl_download_date, lfl_release_number, lfl_notes, lfl_processed_date, lfl_lf_id)
+                select ?, ?, ?, current_date, ?, ?, ?, now(), ?, ?, now(), lf_id
+                  from load_file join load on lf_ld_id = ld_id where ld_name = ? and lf_source = ?""")) {
+            ins.setString(1, EnsemblDatabase.LOAD_NAME);
+            ins.setString(2, file.getFileName().toString());
+            ins.setString(3, source);
+            ins.setLong(4, file.toFile().length());
+            ins.setString(5, md5Quiet(file));
+            ins.setString(6, file.toAbsolutePath().toString());
+            ins.setString(7, check.release().release());
+            ins.setString(8, notes + (dryRun ? "" : ", processed"));
+            ins.setString(9, EnsemblDatabase.LOAD_NAME);
+            ins.setString(10, source);
+            ins.executeUpdate();
+        }
+    }
+
+    private static String md5Quiet(Path f) {
+        try {
+            return md5(f);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

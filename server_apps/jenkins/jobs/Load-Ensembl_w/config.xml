@@ -1,17 +1,11 @@
 <?xml version='1.1' encoding='UTF-8'?>
 <project>
     <actions/>
-    <description><![CDATA[Load Ensembl gene IDs (ENSDARGs) for the newer assemblies (GRCz12tu, GRCz12ab, GRCz13ab) into db_link, from a z11 to z12 mapping file.
+    <description><![CDATA[Weekly Ensembl load: ENSDARGs (gene links) and ENSDARTs (transcripts) of the current assemblies (GRCz12tu, GRCz12ab, GRCz13ab). Replaces Load-Ensembl-Mapping and Load-Ensembl-Transcripts-z12ab-z12tu-z13ab.
 
-Each ENSDARG becomes a db_link on the mapping's gene under the Ensembl(<assembly>) reference database, with a db_link_assembly row for that assembly and an attribution to the publication given below. Nothing is deleted or changed, and rerunning a file adds nothing new.
+A ZFIN gene gets an Ensembl(<assembly>) link only when ZFIN's NCBI Gene ID and NCBI's gene2ensembl agree on exactly one ENSDARG, Ensembl's xref and UniProt accessions do not point at another gene, and the gene type fits the Ensembl biotype. Links this load owns that are no longer supported are removed; manually added links are never removed. If the removals reach MAX_REMOVALS percent of the load's own links in an assembly, that assembly is rolled back and the run fails. z12tu evidence is a frozen copy of NCBI builds 55 and 56.
 
-Only unambiguous accessions are loaded. Left out, and listed with the reason in ensembl_mapping_load_report.csv: rows the file flags in its conflict column, rows whose z11 ID is known only from NCBI (z11_source = ncbi) and that Ensembl does not confirm (is_match_to_xref = no_xref or mismatch; the summary warns when any are skipped), genes whose NCBI Gene ID in the file differs from the one in ZFIN, genes with neither an NCBI Gene ID nor a GRCz11 Ensembl ID in ZFIN, ENSDARGs given to more than one gene (in the file, or already in the database), genes not in the database, and malformed cells. ensembl_mapping_load_summary.txt has the counts.
-
-The file is a CSV with columns zdb_id and any of z12tu, z12ab, z13ab (z11 and other columns are ignored); .gz is accepted.
-
-The mapping built for ZFIN-10493 is an example of the format. The scripts that generate it (map_ensembl_z11_z12.py), with the inputs, the generated mapping (z11_z12_mapping_v2.csv) and a report on the method and findings, are attached to that issue as z11_z12_report_and_breakdown_v2.zip.
-
-DRY_RUN is on by default: the run reports what it would do and writes nothing. Run it once like that, read the summary, then run again with DRY_RUN off.]]></description>
+DRY_RUN is on by default: it reports and writes nothing. Read ensembl_load_summary.txt and the report, then run again with DRY_RUN off. The timer is deliberately off.]]></description>
     <keepDependencies>false</keepDependencies>
     <properties>
         <jenkins.model.BuildDiscarderProperty>
@@ -24,21 +18,53 @@ DRY_RUN is on by default: the run reports what it would do and writes nothing. R
         </jenkins.model.BuildDiscarderProperty>
         <hudson.model.ParametersDefinitionProperty>
             <parameterDefinitions>
-                <hudson.model.FileParameterDefinition>
-                    <name>MAPPING_FILE_UPLOAD</name>
-                    <description>Required. The mapping CSV (columns zdb_id and z12tu / z12ab / z13ab). See the job description for an example.</description>
-                </hudson.model.FileParameterDefinition>
+                <hudson.model.BooleanParameterDefinition>
+                    <name>DRY_RUN</name>
+                    <description>Only report; write nothing. Turn off to load.</description>
+                    <defaultValue>true</defaultValue>
+                    
+                </hudson.model.BooleanParameterDefinition>
                 <hudson.model.StringParameterDefinition>
-                    <name>ATTRIBUTION_PUB_ID</name>
-                    <description>Required. ZDB-PUB ID of the publication the new db_links are attributed to.</description>
+                    <name>MAX_REMOVALS</name>
+                    <description>Percent of the load's own links per assembly. Removals at or above it abort and roll back that assembly.</description>
+                    <defaultValue>10</defaultValue>
+                    <trim>true</trim>
+                </hudson.model.StringParameterDefinition>
+                <hudson.model.ChoiceParameterDefinition>
+                    <name>RUN_MODE</name>
+                    <description>EVERY_RUN matches every run and downloads Ensembl files only when needed. ON_NEW_RELEASE does nothing unless an assembly has a release not yet processed.</description>
+                    <choices class="java.util.Arrays$ArrayList"><a class="string-array"><string>EVERY_RUN</string><string>ON_NEW_RELEASE</string></a></choices>
+                </hudson.model.ChoiceParameterDefinition>
+                <hudson.model.StringParameterDefinition>
+                    <name>ASSEMBLY</name>
+                    <description>Optional: one assembly (GRCz12ab, GRCz12tu or GRCz13ab). Blank = all.</description>
                     <defaultValue></defaultValue>
                     <trim>true</trim>
                 </hudson.model.StringParameterDefinition>
-                <hudson.model.BooleanParameterDefinition>
-                    <name>DRY_RUN</name>
-                    <description>Only report what would be loaded; write nothing to the database. Turn off to load.</description>
-                    <defaultValue>true</defaultValue>
-                </hudson.model.BooleanParameterDefinition>
+                <hudson.model.StringParameterDefinition>
+                    <name>BIOTYPE_OVERRIDES</name>
+                    <description>Optional: biotype=ZFIN type,... for transcript biotypes that have no ZFIN type yet.</description>
+                    <defaultValue></defaultValue>
+                    <trim>true</trim>
+                </hudson.model.StringParameterDefinition>
+                <hudson.model.StringParameterDefinition>
+                    <name>FROZEN_INPUT_DIR</name>
+                    <description>Directory with the frozen NCBI history and the z11 to z12 mapping. Blank = ensembl_frozen in the workspace.</description>
+                    <defaultValue></defaultValue>
+                    <trim>true</trim>
+                </hudson.model.StringParameterDefinition>
+                <hudson.model.StringParameterDefinition>
+                    <name>DOWNLOAD_DIR</name>
+                    <description>Where Ensembl files are kept between runs. Blank = ensembl_downloads in the workspace.</description>
+                    <defaultValue></defaultValue>
+                    <trim>true</trim>
+                </hudson.model.StringParameterDefinition>
+                <hudson.model.StringParameterDefinition>
+                    <name>GENE2ENSEMBL_FILE</name>
+                    <description>Optional: an already extracted gene2ensembl file. Blank = download NCBI's.</description>
+                    <defaultValue></defaultValue>
+                    <trim>true</trim>
+                </hudson.model.StringParameterDefinition>
             </parameterDefinitions>
         </hudson.model.ParametersDefinitionProperty>
     </properties>
@@ -49,7 +75,7 @@ DRY_RUN is on by default: the run reports what it would do and writes nothing. R
     <blockBuildWhenUpstreamBuilding>false</blockBuildWhenUpstreamBuilding>
     <triggers>
         <hudson.triggers.TimerTrigger>
-            <spec></spec>
+            <spec></spec><!-- timer off; see trigger.production.properties -->
         </hudson.triggers.TimerTrigger>
     </triggers>
     <concurrentBuild>false</concurrentBuild>
@@ -58,17 +84,13 @@ DRY_RUN is on by default: the run reports what it would do and writes nothing. R
         <hudson.tasks.Shell>
             <command><![CDATA[
 set -e
-# Jenkins puts the uploaded file in $WORKSPACE/MAPPING_FILE_UPLOAD; fail early, and plainly, without one.
-[ -s "$WORKSPACE/MAPPING_FILE_UPLOAD" ] || { echo "No mapping file uploaded: set the MAPPING_FILE_UPLOAD parameter."; exit 1; }
-# Keep a copy of the input with the results.
-cp "$WORKSPACE/MAPPING_FILE_UPLOAD" "$WORKSPACE/ensembl_mapping_input.csv"
-cd $SOURCEROOT && gradle loadEnsemblMapping
+cd $SOURCEROOT && gradle loadEnsembl
 ]]></command>
         </hudson.tasks.Shell>
     </builders>
     <publishers>
         <hudson.tasks.ArtifactArchiver>
-            <artifacts>ensembl_mapping_load_summary.txt,ensembl_mapping_load_report.csv,ensembl_mapping_input.csv</artifacts>
+            <artifacts>ensembl_load_summary.txt,ensembl_load_report.csv,ensembl_load_report.html</artifacts>
             <latestOnly>false</latestOnly>
             <allowEmptyArchive>true</allowEmptyArchive>
         </hudson.tasks.ArtifactArchiver>
@@ -95,12 +117,12 @@ cd $SOURCEROOT && gradle loadEnsemblMapping
                     <email>
                         <recipientList>@SUCCESS-RECIPIENT-LIST@</recipientList>
                         <subject>$PROJECT_DEFAULT_SUBJECT</subject>
-                        <body>${FILE,path=&quot;ensembl_mapping_load_summary.txt&quot;}</body>
+                        <body>${FILE,path=&quot;ensembl_load_summary.txt&quot;}</body>
                         <sendToDevelopers>false</sendToDevelopers>
                         <sendToRequester>true</sendToRequester>
                         <includeCulprits>false</includeCulprits>
                         <sendToRecipientList>true</sendToRecipientList>
-                        <attachmentsPattern>ensembl_mapping_load_report.csv</attachmentsPattern>
+                        <attachmentsPattern>ensembl_load_report.csv</attachmentsPattern>
                         <attachBuildLog>false</attachBuildLog>
                         <compressBuildLog>false</compressBuildLog>
                         <replyTo></replyTo>
