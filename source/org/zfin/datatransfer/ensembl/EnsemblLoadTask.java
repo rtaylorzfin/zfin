@@ -60,10 +60,10 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
 
     public static final String GENE2ENSEMBL_URL = "https://ftp.ncbi.nlm.nih.gov/gene/DATA/gene2ensembl.gz";
     static final String HISTORY_FILE = "ncbi-ensembl-xref-history.tsv.gz";
-    static final String HISTORY_MD5 = "0bb5d61dc8b490cac1f37c4da5bc7965";
+    static final String HISTORY_MD5 = "a8080a8f53a0ea3e9cde26b53b116a2d";
     static final String HISTORY_SOURCES = "ncbi-ensembl-xref-history.sources.tsv";
     static final String MAPPING_FILE = "z11_z12_mapping_v3.csv.gz";
-    static final String MAPPING_MD5 = "b21bf63c25f16ee5701fd435c25d88a3";
+    static final String MAPPING_MD5 = "f9dde15fd6d976fbf8108e46137b5efa";
 
     enum RunMode {EVERY_RUN, ON_NEW_RELEASE}
 
@@ -408,12 +408,12 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
         for (String[] f : new String[][]{{HISTORY_FILE, HISTORY_MD5}, {MAPPING_FILE, MAPPING_MD5}}) {
             Path p = frozenFile(f[0]);
             if (!Files.isRegularFile(p)) {
-                throw new IllegalStateException("Frozen input missing: expected " + p + " (md5 " + f[1]
+                throw new IllegalStateException("Frozen input missing: expected " + p + " (uncompressed md5 " + f[1]
                         + "). Copy it there from ZFIN-10629's attachments; the directory is the property ENSEMBL_FROZEN_INPUT_DIR.");
             }
-            String got = md5(p);
+            String got = contentMd5(p);
             if (!got.equals(f[1])) {
-                throw new IllegalStateException("Frozen input " + p + " has md5 " + got + ", expected " + f[1]);
+                throw new IllegalStateException("Frozen input " + p + " has uncompressed md5 " + got + ", expected " + f[1]);
             }
         }
     }
@@ -422,7 +422,7 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
     private List<String> frozenInputLines() throws IOException {
         List<String> lines = new ArrayList<>();
         for (Path p : List.of(frozenFile(HISTORY_FILE), frozenFile(MAPPING_FILE))) {
-            lines.add(p.getFileName() + " md5 " + md5(p) + " (" + Files.size(p) + " bytes)");
+            lines.add(p.getFileName() + " uncompressed md5 " + contentMd5(p) + " (" + Files.size(p) + " bytes)");
         }
         Path sources = frozenDir.resolve(HISTORY_SOURCES);
         if (Files.isRegularFile(sources)) {
@@ -434,14 +434,25 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
         return lines;
     }
 
+    /** md5 of the decompressed content (the gzip header's timestamp and name do not matter): like {@code zcat f | md5sum}. */
+    static String contentMd5(Path file) throws IOException {
+        try (InputStream in = new GZIPInputStream(Files.newInputStream(file))) {
+            return md5(in);
+        }
+    }
+
     static String md5(Path file) throws IOException {
+        try (InputStream in = Files.newInputStream(file)) {
+            return md5(in);
+        }
+    }
+
+    private static String md5(InputStream in) throws IOException {
         try {
             MessageDigest digest = MessageDigest.getInstance("MD5");
-            try (InputStream in = Files.newInputStream(file)) {
-                byte[] buffer = new byte[1 << 16];
-                for (int n; (n = in.read(buffer)) > 0; ) {
-                    digest.update(buffer, 0, n);
-                }
+            byte[] buffer = new byte[1 << 16];
+            for (int n; (n = in.read(buffer)) > 0; ) {
+                digest.update(buffer, 0, n);
             }
             return HexFormat.of().formatHex(digest.digest());
         } catch (java.security.NoSuchAlgorithmException e) {
