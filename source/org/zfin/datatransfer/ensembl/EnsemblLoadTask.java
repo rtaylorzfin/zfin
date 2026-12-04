@@ -9,6 +9,7 @@ import org.zfin.datatransfer.ensembl.EnsemblReleaseCheck.Status;
 import org.zfin.datatransfer.service.DownloadService;
 import org.zfin.framework.HibernateUtil;
 import org.zfin.ontology.datatransfer.AbstractScriptWrapper;
+import org.zfin.properties.ZfinPropertiesEnum;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -44,7 +45,10 @@ import java.util.zip.GZIPInputStream;
  *   {@code ON_NEW_RELEASE} does nothing unless an assembly has a release not yet processed.</li>
  *   <li>{@code ASSEMBLY}: optional, one assembly (GRCz12ab or z12ab).</li>
  *   <li>{@code BIOTYPE_OVERRIDES}: optional, {@code biotype=ZFIN type,...} for transcript biotypes without a type.</li>
- *   <li>{@code FROZEN_INPUT_DIR}: the directory with the frozen NCBI history and the z11 to z12 mapping.</li>
+ *   <li>The frozen NCBI history and the z11 to z12 mapping are read from the property
+ *   {@code ENSEMBL_FROZEN_INPUT_DIR} (like {@code NCBI_RELEASE_ARCHIVE_DIR}; the environment variable of the same name
+ *   overrides it). A developer copies the two files there by hand; the job fails at startup unless both exist with the
+ *   expected md5 ({@link #HISTORY_MD5}, {@link #MAPPING_MD5}).</li>
  *   <li>{@code DOWNLOAD_DIR}: where Ensembl's files are kept between runs.</li>
  *   <li>{@code GENE2ENSEMBL_FILE}: optional, an already extracted gene2ensembl (else NCBI's is downloaded).</li>
  *   <li>{@code ENSEMBL_SPECIES_JSON}: optional, a local species.json for the release check (else the live one).</li>
@@ -55,9 +59,11 @@ import java.util.zip.GZIPInputStream;
 public class EnsemblLoadTask extends AbstractScriptWrapper {
 
     public static final String GENE2ENSEMBL_URL = "https://ftp.ncbi.nlm.nih.gov/gene/DATA/gene2ensembl.gz";
-    static final String HISTORY_FILE = "ncbi-ensembl-xref-history.tsv";
+    static final String HISTORY_FILE = "ncbi-ensembl-xref-history.tsv.gz";
+    static final String HISTORY_MD5 = "0bb5d61dc8b490cac1f37c4da5bc7965";
     static final String HISTORY_SOURCES = "ncbi-ensembl-xref-history.sources.tsv";
-    static final String MAPPING_FILE = "z11_z12_mapping_v3.csv";
+    static final String MAPPING_FILE = "z11_z12_mapping_v3.csv.gz";
+    static final String MAPPING_MD5 = "b21bf63c25f16ee5701fd435c25d88a3";
 
     enum RunMode {EVERY_RUN, ON_NEW_RELEASE}
 
@@ -104,14 +110,14 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
             mode = null;
             fail("RUN_MODE must be EVERY_RUN or ON_NEW_RELEASE");
         }
+        new EnsemblLoadTask(true, 10, RunMode.EVERY_RUN, "", Map.of(), Paths.get("."), Paths.get("."), null, null, Paths.get(".")).initAll();
         Path out = Paths.get(".").toAbsolutePath().normalize();
         EnsemblLoadTask task = new EnsemblLoadTask(!"false".equalsIgnoreCase(env("DRY_RUN")), max, mode, env("ASSEMBLY"),
                 parseOverrides(env("BIOTYPE_OVERRIDES")),
-                env("FROZEN_INPUT_DIR").isEmpty() ? out.resolve("ensembl_frozen") : Paths.get(env("FROZEN_INPUT_DIR")),
+                Paths.get(env("ENSEMBL_FROZEN_INPUT_DIR").isEmpty() ? ZfinPropertiesEnum.ENSEMBL_FROZEN_INPUT_DIR.value() : env("ENSEMBL_FROZEN_INPUT_DIR")),
                 env("DOWNLOAD_DIR").isEmpty() ? out.resolve("ensembl_downloads") : Paths.get(env("DOWNLOAD_DIR")),
                 env("GENE2ENSEMBL_FILE").isEmpty() ? null : Paths.get(env("GENE2ENSEMBL_FILE")),
                 env("ENSEMBL_SPECIES_JSON").isEmpty() ? null : Paths.get(env("ENSEMBL_SPECIES_JSON")), out);
-        task.initAll();
         boolean ok = task.run();
         System.exit(ok ? 0 : 1);
     }
@@ -145,6 +151,7 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
     boolean run() throws IOException {
         log.info("Ensembl load: dryRun=" + dryRun + " maxRemovals=" + maxRemovals + "% mode=" + runMode
                 + " assembly=" + (assemblyFilter.isEmpty() ? "(all)" : assemblyFilter));
+        checkFrozenInputs();
         Files.createDirectories(downloadDir);
         Session session = HibernateUtil.currentSession();
         session.beginTransaction();
@@ -393,15 +400,22 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
     }
 
     private Path frozenFile(String name) {
-        Path plain = frozenDir.resolve(name);
-        if (Files.isRegularFile(plain)) {
-            return plain;
+        return frozenDir.resolve(name);
+    }
+
+    /** Both frozen files must be in place with the expected md5; no skipping and no fallback. */
+    void checkFrozenInputs() throws IOException {
+        for (String[] f : new String[][]{{HISTORY_FILE, HISTORY_MD5}, {MAPPING_FILE, MAPPING_MD5}}) {
+            Path p = frozenFile(f[0]);
+            if (!Files.isRegularFile(p)) {
+                throw new IllegalStateException("Frozen input missing: expected " + p + " (md5 " + f[1]
+                        + "). Copy it there from ZFIN-10629's attachments; the directory is the property ENSEMBL_FROZEN_INPUT_DIR.");
+            }
+            String got = md5(p);
+            if (!got.equals(f[1])) {
+                throw new IllegalStateException("Frozen input " + p + " has md5 " + got + ", expected " + f[1]);
+            }
         }
-        Path gz = frozenDir.resolve(name + ".gz");
-        if (Files.isRegularFile(gz)) {
-            return gz;
-        }
-        throw new IllegalStateException("Frozen input " + name + " is not in " + frozenDir + " (set FROZEN_INPUT_DIR)");
     }
 
     /** The frozen inputs' md5s, and the sources file (Jenkins job, build and md5 of each NCBI snapshot) for the report header. */
