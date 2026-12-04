@@ -21,7 +21,7 @@ public class EnsemblMatchController {
 
     static final String[] COLUMNS = {"elgr_assembly", "elgr_ensdarg", "elgr_zdb_id", "elgr_outcome", "elgr_detail", "elgr_source",
             "elgr_sorting", "elgr_ncbi_gene_ids", "elgr_xref_state", "elgr_xref_zfin_ids", "elgr_uniprot_state",
-            "elgr_uniprot_strict_state", "elgr_uniprot_accessions", "elgr_uniprot_zfin_ids", "elgr_uniprot_agrees_ncbi_not_xref",
+            "elgr_uniprot_previous_state", "elgr_uniprot_accessions", "elgr_uniprot_zfin_ids", "elgr_uniprot_agrees_ncbi_not_xref",
             "elgr_gene_biotype", "elgr_zfin_type", "elgr_build55_only", "elgr_run_date"};
 
     @RequestMapping("/ensembl-match/{zdbId}")

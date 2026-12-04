@@ -7,8 +7,8 @@ import java.util.TreeSet;
 
 /**
  * What counts as a UniProt conflict. It blocks a match, so the definition is kept in this one class: switching to
- * a stricter one means changing {@link #IN_FORCE}, nothing else. Both are evaluated for every pair so the load report
- * can show what the stricter one would change; only {@link #IN_FORCE} decides.
+ * another one means changing {@link #IN_FORCE}, nothing else. {@link Definition#STRICT} is in force (developer's decision,
+ * ZFIN-10629); {@link Definition#CURRENT}, the first draft, is still evaluated so the report can state its count for the record.
  *
  * <ul>
  *   <li>{@link Definition#CURRENT}: Ensembl lists UniProt accessions for the ENSDARG; the ZFIN genes carrying any of
@@ -24,7 +24,7 @@ public final class UniprotConflictRule {
     public enum Definition {CURRENT, STRICT}
 
     /** The definition that blocks matches. */
-    public static final Definition IN_FORCE = Definition.CURRENT;
+    public static final Definition IN_FORCE = Definition.STRICT;
 
     private UniprotConflictRule() {
     }

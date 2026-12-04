@@ -36,7 +36,7 @@ final class EnsemblResultWriter {
         try (PreparedStatement ins = c.prepareStatement("""
                 insert into ensembl_load_gene_result (elgr_assembly, elgr_ensdarg, elgr_zdb_id, elgr_outcome, elgr_detail,
                     elgr_source, elgr_sorting, elgr_ncbi_gene_ids, elgr_xref_state, elgr_xref_zfin_ids, elgr_uniprot_state,
-                    elgr_uniprot_strict_state, elgr_uniprot_accessions, elgr_uniprot_zfin_ids,
+                    elgr_uniprot_previous_state, elgr_uniprot_accessions, elgr_uniprot_zfin_ids,
                     elgr_uniprot_agrees_ncbi_not_xref, elgr_gene_biotype, elgr_zfin_type, elgr_build55_only)
                 values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""")) {
             for (PairResult p : result.pairs()) {
@@ -44,7 +44,7 @@ final class EnsemblResultWriter {
                 String detail = p.blockedBy() == null ? "" : "manual link: " + p.blockedBy();
                 row(ins, assembly, p.ensdarg(), p.zdbId(), p.outcome().name(), detail, p.source().name(), p.sorting().name(),
                         String.join("|", ncbiIds.getOrDefault(p.zdbId(), Set.of())), p.xref().name(), String.join("|", p.xrefGenes()),
-                        p.uniprot().name(), p.uniprotStrict().name(),
+                        p.uniprot().name(), p.uniprotPrevious().name(),
                         String.join("|", input.xrefUniprot().getOrDefault(p.ensdarg(), Set.of())), String.join("|", p.uniprotGenes()),
                         p.uniprotAgreesWithNcbiNotXref(), input.geneBiotypes().get(p.ensdarg()),
                         input.zfinGenes().get(p.zdbId()) == null ? null : input.zfinGenes().get(p.zdbId()).type(), p.build55Only());

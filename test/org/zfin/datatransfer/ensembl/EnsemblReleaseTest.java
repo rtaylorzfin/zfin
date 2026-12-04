@@ -106,7 +106,8 @@ public class EnsemblReleaseTest {
 
     @Test
     public void definitionInForceDecides() {
-        assertEquals(Definition.CURRENT, UniprotConflictRule.IN_FORCE);
-        assertEquals(MatcherState.CONFLICT, UniprotConflictRule.decide(MatcherState.CONFLICT, MatcherState.NONE));
+        assertEquals("the stricter definition is in force (developer, ZFIN-10629)", Definition.STRICT, UniprotConflictRule.IN_FORCE);
+        assertEquals(MatcherState.NONE, UniprotConflictRule.decide(MatcherState.CONFLICT, MatcherState.NONE));
+        assertEquals(MatcherState.CONFLICT, UniprotConflictRule.decide(MatcherState.NONE, MatcherState.CONFLICT));
     }
 }

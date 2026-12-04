@@ -121,13 +121,13 @@ public final class EnsemblGeneMatcher {
      * @param uniprotAgreesWithNcbiNotXref informational, only set on an xref conflict: UniProt names the candidate
      *                       and none of the xref's genes. It never changes the outcome.
      * @param build55Only    NCBI evidence for the pair is only in the earlier frozen build (NCBI_BUILD55_ONLY)
-     * @param uniprotStrict  the UniProt state under {@link UniprotConflictRule.Definition#STRICT}; only counted, never decides
+     * @param uniprotPrevious the UniProt state under the previous definition ({@link UniprotConflictRule.Definition#CURRENT}); only counted for the report, never decides
      * @param blockedBy      for {@link PairOutcome#BLOCKED_BY_MANUAL_LINK}: the manual link's ZFIN gene or ENSDARG
      */
     public record PairResult(String zdbId, String ensdarg, Source source, Sorting sorting, State xref, State uniprot,
                              EnsemblTypeRules.GeneTypeCheck type, Set<String> xrefGenes, Set<String> uniprotGenes,
                              boolean uniprotAgreesWithNcbiNotXref, boolean build55Only, PairOutcome outcome,
-                             String blockedBy, boolean supported, State uniprotStrict) {
+                             String blockedBy, boolean supported, State uniprotPrevious) {
     }
 
     /**
@@ -357,7 +357,7 @@ public final class EnsemblGeneMatcher {
             outcome = null; // supported; finish() names it from the existing link
         }
         return new PairResult(z, e, ev.source(), sorting, xref, uniprot, type, xrefGenes, uniGenes, tiebreakInfo,
-                ev.build55Only(), outcome, null, outcome == null, uniprotStrict);
+                ev.build55Only(), outcome, null, outcome == null, uniprotCurrent);
     }
 
     /** Names the outcome of a supported pair from the links ZFIN has, and applies the manual-link block. */
@@ -388,7 +388,7 @@ public final class EnsemblGeneMatcher {
         }
         return new PairResult(p.zdbId(), p.ensdarg(), p.source(), p.sorting(), p.xref(), p.uniprot(), p.type(),
                 p.xrefGenes(), p.uniprotGenes(), p.uniprotAgreesWithNcbiNotXref(), p.build55Only(), outcome, blockedBy,
-                true, p.uniprotStrict());
+                true, p.uniprotPrevious());
     }
 
     private static LinkResult linkResult(Input in, Resolver ids, ExistingLink l, PairResult pair,

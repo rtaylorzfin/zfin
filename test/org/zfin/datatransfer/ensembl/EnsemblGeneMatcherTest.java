@@ -54,6 +54,12 @@ public class EnsemblGeneMatcherTest {
             return this;
         }
 
+        /** The ZFIN gene carries an accession (Ensembl does not list it for the ENSDARG): needed for a conflict under the strict definition. */
+        Fixture carries(String zfinGene, String accession) {
+            zfinUniprot.computeIfAbsent(accession, k -> new TreeSet<>()).add(zfinGene);
+            return this;
+        }
+
         Fixture link(String ensdarg, String zdb, String... attributions) {
             links.add(new ExistingLink(ensdarg, zdb, new TreeSet<>(Arrays.asList(attributions))));
             biotypes.putIfAbsent(ensdarg, "protein_coding");
@@ -82,6 +88,15 @@ public class EnsemblGeneMatcherTest {
     private static LinkResult link(Result r, String ensdarg, String zdb) {
         return r.links().stream().filter(l -> l.zdbId().equals(zdb) && l.ensdarg().equals(ensdarg)).findFirst()
                 .orElseThrow(() -> new AssertionError("no link " + zdb + " " + ensdarg));
+    }
+
+    @Test
+    public void candidateWithNoUniprotAccessionIsNotInConflict() {
+        Result r = new Fixture().gene("ZDB-GENE-1", "GENE").gene("ZDB-GENE-2", "GENE")
+                .ncbiPair("ZDB-GENE-1", "1", "ENSDARG1").uniprot("ENSDARG1", "P1", "ZDB-GENE-2").run();
+        assertEquals(State.NONE, pair(r, "ZDB-GENE-1", "ENSDARG1").uniprot());
+        assertEquals("the previous definition is still counted", State.CONFLICT, pair(r, "ZDB-GENE-1", "ENSDARG1").uniprotPrevious());
+        assertEquals(PairOutcome.LOADED_NEW, pair(r, "ZDB-GENE-1", "ENSDARG1").outcome());
     }
 
     // ------------------------------------------------------------ sorting
@@ -206,7 +221,7 @@ public class EnsemblGeneMatcherTest {
     @Test
     public void uniprotConflictBlocksAndRemovesAnOwnedLink() {
         Fixture f = new Fixture().gene("ZDB-GENE-1", "GENE").gene("ZDB-GENE-2", "GENE")
-                .ncbiPair("ZDB-GENE-1", "1", "ENSDARG1").uniprot("ENSDARG1", "P1", "ZDB-GENE-2")
+                .ncbiPair("ZDB-GENE-1", "1", "ENSDARG1").uniprot("ENSDARG1", "P1", "ZDB-GENE-2").carries("ZDB-GENE-1", "PX")
                 .link("ENSDARG1", "ZDB-GENE-1", MANAGED);
         Result r = f.run();
         assertEquals(State.CONFLICT, pair(r, "ZDB-GENE-1", "ENSDARG1").uniprot());
@@ -371,7 +386,7 @@ public class EnsemblGeneMatcherTest {
     public void manualLinkDisagreeingWithTheXrefIsReported() {
         Fixture f = new Fixture().gene("ZDB-GENE-1", "GENE").gene("ZDB-GENE-9", "GENE")
                 .ncbiPair("ZDB-GENE-1", "1", "ENSDARG1").xref("ENSDARG1", "ZDB-GENE-9")
-                .uniprot("ENSDARG1", "P1", "ZDB-GENE-9").link("ENSDARG1", "ZDB-GENE-1", CURATION);
+                .uniprot("ENSDARG1", "P1", "ZDB-GENE-9").carries("ZDB-GENE-1", "PX").link("ENSDARG1", "ZDB-GENE-1", CURATION);
         LinkResult l = link(f.run(), "ENSDARG1", "ZDB-GENE-1");
         assertEquals(LinkOutcome.MANUAL_LINK_DISAGREES, l.outcome());
         assertEquals(Set.of("XREF", "UNIPROT"), l.disagreeing());
@@ -380,7 +395,7 @@ public class EnsemblGeneMatcherTest {
     @Test
     public void manualLinkOnlyUniprotOrTypeDisagreesIsNotReportedAsDisagreeing() {
         Fixture f = new Fixture().gene("ZDB-GENE-1", "GENE").gene("ZDB-GENE-2", "GENE")
-                .ncbiPair("ZDB-GENE-1", "1", "ENSDARG1").uniprot("ENSDARG1", "P1", "ZDB-GENE-2")
+                .ncbiPair("ZDB-GENE-1", "1", "ENSDARG1").uniprot("ENSDARG1", "P1", "ZDB-GENE-2").carries("ZDB-GENE-1", "PX")
                 .link("ENSDARG1", "ZDB-GENE-1", CURATION)
                 .ncbiPair("ZDB-GENE-2", "2", "ENSDARG2").link("ENSDARG2", "ZDB-GENE-2", CURATION);
         f.biotypes.put("ENSDARG2", "lncRNA");   // type mismatch: the manual link still stands
@@ -464,7 +479,7 @@ public class EnsemblGeneMatcherTest {
         Fixture f = new Fixture().gene("ZDB-GENE-1", "GENE").gene("ZDB-GENE-9", "GENE").gene("ZDB-GENE-2", "GENE")
                 .gene("ZDB-GENE-3", "GENE")
                 .bridge("ZDB-GENE-1", "Z11-1", "ENSDARG1").xref("ENSDARG1", "ZDB-GENE-9")       // xref conflict
-                .bridge("ZDB-GENE-2", "Z11-2", "ENSDARG2").uniprot("ENSDARG2", "P", "ZDB-GENE-9")   // uniprot conflict
+                .bridge("ZDB-GENE-2", "Z11-2", "ENSDARG2").uniprot("ENSDARG2", "P", "ZDB-GENE-9").carries("ZDB-GENE-2", "PX")   // uniprot conflict
                 .bridge("ZDB-GENE-3", "Z11-3", "ENSDARG3").bridge("ZDB-GENE-3", "Z11-3b", "ENSDARG3B");  // 1:N
         Result r = f.run();
         assertEquals(PairOutcome.XREF_CONFLICT, pair(r, "ZDB-GENE-1", "ENSDARG1").outcome());

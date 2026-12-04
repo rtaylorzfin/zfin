@@ -59,7 +59,7 @@ final class EnsemblLoadReport {
         for (PairResult p : r.pairs()) {
             String evidence = (p.source() == Source.Z11_BRIDGE ? "z11 bridge" : "NCBI GeneID " + String.join("|", ncbi.getOrDefault(p.zdbId(), Set.of())))
                     + "; xref " + p.xref() + labelled(p.xrefGenes(), sym) + "; UniProt " + p.uniprot() + labelled(p.uniprotGenes(), sym)
-                    + " (strict definition: " + p.uniprotStrict() + "); Ensembl biotype " + in.geneBiotypes().get(p.ensdarg())
+                    + " (previous definition: " + p.uniprotPrevious() + "); Ensembl biotype " + in.geneBiotypes().get(p.ensdarg())
                     + ", ZFIN type " + in.zfinGenes().get(p.zdbId()).type() + "; " + p.sorting();
             String detail = switch (p.outcome()) {
                 case XREF_CONFLICT -> evidence + "; informational: UniProt agrees with NCBI and not the xref = " + p.uniprotAgreesWithNcbiNotXref();
@@ -133,13 +133,13 @@ final class EnsemblLoadReport {
             Result r = run.result;
             Map<String, Integer> out = new TreeMap<>();
             Map<Sorting, Integer> sorting = new EnumMap<>(Sorting.class);
-            int uniprotCurrent = 0, uniprotStrict = 0, tie = 0, b55 = 0, b55Loaded = 0;
+            int uniprotNow = 0, uniprotPrevious = 0, tie = 0, b55 = 0, b55Loaded = 0;
             for (PairResult p : r.pairs()) {
                 out.merge(p.outcome().name(), 1, Integer::sum);
                 sorting.merge(p.sorting(), 1, Integer::sum);
                 if (p.sorting() == Sorting.ONE_TO_ONE) {
-                    uniprotCurrent += p.uniprot() == State.CONFLICT ? 1 : 0;
-                    uniprotStrict += p.uniprotStrict() == State.CONFLICT ? 1 : 0;
+                    uniprotNow += p.uniprot() == State.CONFLICT ? 1 : 0;
+                    uniprotPrevious += p.uniprotPrevious() == State.CONFLICT ? 1 : 0;
                 }
                 tie += p.uniprotAgreesWithNcbiNotXref() ? 1 : 0;
                 if (p.build55Only()) {
@@ -151,8 +151,8 @@ final class EnsemblLoadReport {
                     .append("; ZFIN links now ").append(r.links().size()).append(" (owned ").append(r.ownedLinks()).append(")\n");
             s.append("  Candidate pairs ").append(r.pairs().size()).append(": ").append(sorting).append('\n');
             s.append("  Pair outcomes: ").append(out).append('\n');
-            s.append("  UniProt conflict (blocks, definition ").append(UniprotConflictRule.IN_FORCE).append("): ").append(uniprotCurrent)
-                    .append(" of the 1:1 pairs; under the STRICT definition it would be ").append(uniprotStrict).append(" (counted, not used)\n");
+            s.append("  UniProt conflict (blocks, definition ").append(UniprotConflictRule.IN_FORCE).append("): ").append(uniprotNow)
+                    .append(" of the 1:1 pairs (the previous, wider definition CURRENT would have been ").append(uniprotPrevious).append(", for the record)\n");
             s.append("  Informational, xref conflicts where UniProt agrees with NCBI and not the xref: ").append(tie).append('\n');
             if (b55 > 0 || run.assembly.equals("z12tu")) {
                 s.append("  NCBI_BUILD55_ONLY: ").append(b55).append(" candidate pairs rest on build 55 only; ").append(b55Loaded)
