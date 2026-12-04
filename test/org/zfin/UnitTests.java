@@ -12,6 +12,9 @@ import org.zfin.antibody.presentation.AntibodySearchCriteriaTest;
 import org.zfin.marker.agr.AuthorFormatCheckerTest;
 import org.zfin.marker.agr.AuthorStringParserTest;
 import org.zfin.database.DatabaseServiceTest;
+import org.zfin.datatransfer.ensembl.EnsemblGeneMatcherTest;
+import org.zfin.datatransfer.ensembl.EnsemblInputFilesTest;
+import org.zfin.datatransfer.ensembl.EnsemblTypeRulesTest;
 import org.zfin.datatransfer.go.GafErrorSummaryTest;
 import org.zfin.datatransfer.go.GafJobEntryFormattersTest;
 import org.zfin.datatransfer.go.service.GafRelationIdTest;
@@ -21,6 +24,7 @@ import org.zfin.datatransfer.microarray.MicroarrayParseTest;
 import org.zfin.expression.CurationExperimentTest;
 import org.zfin.expression.ExpressionExperimentTest;
 import org.zfin.framework.ExecProcessTest;
+import org.zfin.sequence.load.EnsemblTranscriptBiotypeMappingTest;
 import org.zfin.framework.mail.MailTest;
 import org.zfin.framework.presentation.*;
 import org.zfin.framework.search.SearchCriterionTest;
@@ -115,6 +119,10 @@ import org.zfin.util.*;
         HighlightUtilTest.class,
         InferenceUnitTest.class,
         ListFormatterTest.class,
+        EnsemblGeneMatcherTest.class,
+        EnsemblInputFilesTest.class,
+        EnsemblTranscriptBiotypeMappingTest.class,
+        EnsemblTypeRulesTest.class,
         MailTest.class,
         MarkerPresentationTest.class,
         MatchingServiceTest.class,
