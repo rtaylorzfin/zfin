@@ -43,7 +43,8 @@ public class Z11Z12Mapping {
 
     public static Z11Z12Mapping read(Path file) throws IOException {
         Z11Z12Mapping mapping = new Z11Z12Mapping();
-        try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8);
+        try (Reader reader = new java.io.BufferedReader(new java.io.InputStreamReader(file.toString().endsWith(".gz")
+                ? new java.util.zip.GZIPInputStream(Files.newInputStream(file)) : Files.newInputStream(file), StandardCharsets.UTF_8));
              CSVParser parser = CSVFormat.DEFAULT.builder().setHeader().setSkipHeaderRecord(true).get().parse(reader)) {
             for (String required : new String[]{"z11", "z12tu", "z12ab", "conflict"}) {
                 if (!parser.getHeaderMap().containsKey(required)) {

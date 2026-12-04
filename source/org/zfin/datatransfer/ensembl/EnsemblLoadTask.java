@@ -346,13 +346,88 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
                 return EnsemblSpeciesManifest.read(in);
             }
         }
-        HttpURLConnection conn = (HttpURLConnection) URI.create(EnsemblSpeciesManifest.SPECIES_URL).toURL().openConnection();
-        conn.setConnectTimeout(60000);
-        conn.setReadTimeout(120000);
-        try (InputStream in = conn.getInputStream()) {
+        try (InputStream in = new ResumingHttpStream(EnsemblSpeciesManifest.SPECIES_URL)) {
             return EnsemblSpeciesManifest.read(in);   // stops after the Danio_rerio entry; the rest is never read
-        } finally {
-            conn.disconnect();
+        }
+    }
+
+    /**
+     * A GET that survives the server (or a proxy) closing a long, slow connection early: when the body ends before the
+     * announced Content-Length, or the read fails, it reconnects with a Range header from where it stopped.
+     */
+    static class ResumingHttpStream extends InputStream {
+        private final String url;
+        private HttpURLConnection conn;
+        private InputStream in;
+        private long position = 0;
+        private long length = -1;
+        private int failures = 0;
+
+        ResumingHttpStream(String url) {
+            this.url = url;
+        }
+
+        private void open() throws IOException {
+            conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
+            conn.setConnectTimeout(60000);
+            conn.setReadTimeout(120000);
+            if (position > 0) {
+                conn.setRequestProperty("Range", "bytes=" + position + "-");
+            }
+            in = conn.getInputStream();
+            if (length < 0) {
+                length = conn.getContentLengthLong();
+            }
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            while (true) {
+                try {
+                    if (in == null) {
+                        open();
+                    }
+                    int n = in.read(b, off, len);
+                    if (n > 0) {
+                        position += n;
+                        return n;
+                    }
+                    if (length < 0 || position >= length) {
+                        return -1;
+                    }
+                } catch (IOException e) {
+                    // fall through to reconnect
+                }
+                if (++failures > 20) {
+                    throw new IOException("Giving up reading " + url + " at byte " + position + " of " + length);
+                }
+                close0();
+            }
+        }
+
+        private void close0() {
+            try {
+                if (in != null) {
+                    in.close();
+                }
+            } catch (IOException ignored) {
+            }
+            if (conn != null) {
+                conn.disconnect();
+            }
+            in = null;
+            conn = null;
+        }
+
+        @Override
+        public void close() {
+            close0();
         }
     }
 
