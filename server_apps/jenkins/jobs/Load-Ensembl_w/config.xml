@@ -48,8 +48,8 @@ DRY_RUN is on by default: it reports and writes nothing. Read ensembl_load_summa
                     <trim>true</trim>
                 </hudson.model.StringParameterDefinition>
                 <hudson.model.StringParameterDefinition>
-                    <name>FROZEN_INPUT_DIR</name>
-                    <description>Directory with the frozen NCBI history and the z11 to z12 mapping. Blank = ensembl_frozen in the workspace.</description>
+                    <name>ENSEMBL_FROZEN_INPUT_DIR</name>
+                    <description>Leave blank in production (the property ENSEMBL_FROZEN_INPUT_DIR is used). Only for a stack without the archive mount.</description>
                     <defaultValue></defaultValue>
                     <trim>true</trim>
                 </hudson.model.StringParameterDefinition>
