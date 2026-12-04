@@ -121,12 +121,13 @@ public final class EnsemblGeneMatcher {
      * @param uniprotAgreesWithNcbiNotXref informational, only set on an xref conflict: UniProt names the candidate
      *                       and none of the xref's genes. It never changes the outcome.
      * @param build55Only    NCBI evidence for the pair is only in the earlier frozen build (NCBI_BUILD55_ONLY)
+     * @param uniprotStrict  the UniProt state under {@link UniprotConflictRule.Definition#STRICT}; only counted, never decides
      * @param blockedBy      for {@link PairOutcome#BLOCKED_BY_MANUAL_LINK}: the manual link's ZFIN gene or ENSDARG
      */
     public record PairResult(String zdbId, String ensdarg, Source source, Sorting sorting, State xref, State uniprot,
                              EnsemblTypeRules.GeneTypeCheck type, Set<String> xrefGenes, Set<String> uniprotGenes,
                              boolean uniprotAgreesWithNcbiNotXref, boolean build55Only, PairOutcome outcome,
-                             String blockedBy, boolean supported) {
+                             String blockedBy, boolean supported, State uniprotStrict) {
     }
 
     /**
@@ -287,6 +288,10 @@ public final class EnsemblGeneMatcher {
         inv.computeIfAbsent(z, k -> new TreeSet<>()).add(e);
     }
 
+    private static State state(UniprotConflictRule.MatcherState s) {
+        return State.valueOf(s.name());
+    }
+
     static String pairKey(String ensdarg, String zdbId) {
         return ensdarg + "|" + zdbId;
     }
@@ -314,10 +319,17 @@ public final class EnsemblGeneMatcher {
         Set<String> xrefGenes = ids.genes(in.xrefZfinGenes().get(e));
         State xref = xrefGenes.isEmpty() ? State.NONE : xrefGenes.contains(z) ? State.AGREE : State.CONFLICT;
         Set<String> uniGenes = new TreeSet<>();
-        for (String acc : in.xrefUniprot().getOrDefault(e, Set.of())) {
+        Set<String> ensemblAccessions = in.xrefUniprot().getOrDefault(e, Set.of());
+        for (String acc : ensemblAccessions) {
             uniGenes.addAll(ids.genes(in.zfinGenesByUniprot().get(acc)));
         }
-        State uniprot = uniGenes.isEmpty() ? State.NONE : uniGenes.contains(z) ? State.AGREE : State.CONFLICT;
+        Set<String> candidateAccessions = ids.accessionsOf(z);
+        State uniprotCurrent = state(UniprotConflictRule.evaluate(UniprotConflictRule.Definition.CURRENT, z,
+                ensemblAccessions, candidateAccessions, uniGenes));
+        State uniprotStrict = state(UniprotConflictRule.evaluate(UniprotConflictRule.Definition.STRICT, z,
+                ensemblAccessions, candidateAccessions, uniGenes));
+        State uniprot = state(UniprotConflictRule.decide(UniprotConflictRule.MatcherState.valueOf(uniprotCurrent.name()),
+                UniprotConflictRule.MatcherState.valueOf(uniprotStrict.name())));
         boolean tiebreakInfo = false;
         if (xref == State.CONFLICT && uniprot == State.AGREE) {
             Set<String> both = new TreeSet<>(xrefGenes);
@@ -345,7 +357,7 @@ public final class EnsemblGeneMatcher {
             outcome = null; // supported; finish() names it from the existing link
         }
         return new PairResult(z, e, ev.source(), sorting, xref, uniprot, type, xrefGenes, uniGenes, tiebreakInfo,
-                ev.build55Only(), outcome, null, outcome == null);
+                ev.build55Only(), outcome, null, outcome == null, uniprotStrict);
     }
 
     /** Names the outcome of a supported pair from the links ZFIN has, and applies the manual-link block. */
@@ -376,7 +388,7 @@ public final class EnsemblGeneMatcher {
         }
         return new PairResult(p.zdbId(), p.ensdarg(), p.source(), p.sorting(), p.xref(), p.uniprot(), p.type(),
                 p.xrefGenes(), p.uniprotGenes(), p.uniprotAgreesWithNcbiNotXref(), p.build55Only(), outcome, blockedBy,
-                true);
+                true, p.uniprotStrict());
     }
 
     private static LinkResult linkResult(Input in, Resolver ids, ExistingLink l, PairResult pair,
@@ -408,10 +420,13 @@ public final class EnsemblGeneMatcher {
         Set<String> xrefGenes = ids.genes(in.xrefZfinGenes().get(l.ensdarg()));
         State xref = xrefGenes.isEmpty() ? State.NONE : xrefGenes.contains(z) ? State.AGREE : State.CONFLICT;
         Set<String> uniGenes = new TreeSet<>();
-        for (String acc : in.xrefUniprot().getOrDefault(l.ensdarg(), Set.of())) {
+        Set<String> ensemblAccessions = in.xrefUniprot().getOrDefault(l.ensdarg(), Set.of());
+        for (String acc : ensemblAccessions) {
             uniGenes.addAll(ids.genes(in.zfinGenesByUniprot().get(acc)));
         }
-        State uniprot = uniGenes.isEmpty() ? State.NONE : uniGenes.contains(z) ? State.AGREE : State.CONFLICT;
+        State uniprot = state(UniprotConflictRule.decide(
+                UniprotConflictRule.evaluate(UniprotConflictRule.Definition.CURRENT, z, ensemblAccessions, ids.accessionsOf(z), uniGenes),
+                UniprotConflictRule.evaluate(UniprotConflictRule.Definition.STRICT, z, ensemblAccessions, ids.accessionsOf(z), uniGenes)));
         if (ncbi == State.CONFLICT) {
             disagreeing.add("NCBI");
         }
@@ -465,9 +480,21 @@ public final class EnsemblGeneMatcher {
         private final Map<String, String> replaced;
         private final Map<String, ZfinGene> genes;
 
+        private final Map<String, Set<String>> accessionsByGene = new TreeMap<>();
+
         Resolver(Input in) {
             this.replaced = in.replaced();
             this.genes = in.zfinGenes();
+            in.zfinGenesByUniprot().forEach((acc, gs) -> {
+                for (String g : gs) {
+                    accessionsByGene.computeIfAbsent(resolve(g), k -> new TreeSet<>()).add(acc);
+                }
+            });
+        }
+
+        /** The UniProt accessions the (resolved) gene carries in ZFIN. */
+        Set<String> accessionsOf(String gene) {
+            return accessionsByGene.getOrDefault(resolve(gene), Set.of());
         }
 
         String resolve(String id) {
