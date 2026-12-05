@@ -427,6 +427,60 @@ public class EnsemblGeneMatcherTest {
     }
 
     @Test
+    public void ownedLinkIsRemovedWhenACuratorLaterLinksTheEnsdargToAnotherGene() {
+        // the load owns (ENSDARG1, gene 1); a curator then linked ENSDARG1 to gene 2
+        Fixture f = new Fixture().gene("ZDB-GENE-1", "GENE").gene("ZDB-GENE-2", "GENE")
+                .ncbiPair("ZDB-GENE-1", "1", "ENSDARG1")
+                .link("ENSDARG1", "ZDB-GENE-1", MANAGED).link("ENSDARG1", "ZDB-GENE-2", CURATION);
+        Result r = f.run();
+        PairResult p = pair(r, "ZDB-GENE-1", "ENSDARG1");
+        assertEquals(PairOutcome.BLOCKED_BY_MANUAL_LINK, p.outcome());
+        assertEquals("ZDB-GENE-2", p.blockedBy());
+        LinkResult owned = link(r, "ENSDARG1", "ZDB-GENE-1");
+        assertEquals(Action.REMOVE_LINK, owned.action());
+        assertEquals(EnsemblGeneMatcher.Reason.BLOCKED_BY_MANUAL_LINK, owned.reason());
+        assertEquals("it counts toward the cap", 1, r.removals().size());
+        assertFalse("the ENSDARG is on one gene only", r.transcriptPairs().contains("ENSDARG1|ZDB-GENE-1"));
+        assertTrue(r.transcriptPairs().contains("ENSDARG1|ZDB-GENE-2"));
+        assertEquals(Action.NONE, link(r, "ENSDARG1", "ZDB-GENE-2").action());
+    }
+
+    @Test
+    public void ownedLinkIsRemovedWhenACuratorLaterLinksTheGeneToAnotherEnsdarg() {
+        Fixture f = new Fixture().gene("ZDB-GENE-1", "GENE").ncbiPair("ZDB-GENE-1", "1", "ENSDARG1")
+                .link("ENSDARG1", "ZDB-GENE-1", MANAGED).link("ENSDARGM", "ZDB-GENE-1", CURATION);
+        Result r = f.run();
+        PairResult p = pair(r, "ZDB-GENE-1", "ENSDARG1");
+        assertEquals(PairOutcome.BLOCKED_BY_MANUAL_LINK, p.outcome());
+        assertEquals("ENSDARGM", p.blockedBy());
+        assertEquals(Action.REMOVE_LINK, link(r, "ENSDARG1", "ZDB-GENE-1").action());
+        assertTrue(r.transcriptPairs().contains("ENSDARGM|ZDB-GENE-1"));
+        assertFalse(r.transcriptPairs().contains("ENSDARG1|ZDB-GENE-1"));
+    }
+
+    @Test
+    public void mixedLinkLosesOnlyTheLoadAttributionWhenAManualLinkBlocksIt() {
+        Fixture f = new Fixture().gene("ZDB-GENE-1", "GENE").gene("ZDB-GENE-2", "GENE")
+                .ncbiPair("ZDB-GENE-1", "1", "ENSDARG1")
+                .link("ENSDARG1", "ZDB-GENE-1", MANAGED, CURATION).link("ENSDARG1", "ZDB-GENE-2", CURATION);
+        Result r = f.run();
+        LinkResult mixed = link(r, "ENSDARG1", "ZDB-GENE-1");
+        assertEquals(Action.REMOVE_LOAD_ATTRIBUTION, mixed.action());
+        assertEquals(EnsemblGeneMatcher.Reason.BLOCKED_BY_MANUAL_LINK, mixed.reason());
+        assertEquals(PairOutcome.BLOCKED_BY_MANUAL_LINK, pair(r, "ZDB-GENE-1", "ENSDARG1").outcome());
+    }
+
+    @Test
+    public void ownedLinkWithNoManualLinkOnEitherSideIsKept() {
+        Fixture f = new Fixture().gene("ZDB-GENE-1", "GENE").gene("ZDB-GENE-2", "GENE")
+                .ncbiPair("ZDB-GENE-1", "1", "ENSDARG1").link("ENSDARG1", "ZDB-GENE-1", MANAGED)
+                .link("ENSDARG2", "ZDB-GENE-2", CURATION);
+        Result r = f.run();
+        assertEquals(PairOutcome.ALREADY_LOADED, pair(r, "ZDB-GENE-1", "ENSDARG1").outcome());
+        assertEquals(Action.NONE, link(r, "ENSDARG1", "ZDB-GENE-1").action());
+    }
+
+    @Test
     public void linkWithBothAttributionsLosesOnlyTheLoadAttributionWhenUnsupported() {
         Fixture f = new Fixture().gene("ZDB-GENE-1", "GENE").gene("ZDB-GENE-9", "GENE")
                 .ncbiPair("ZDB-GENE-1", "1", "ENSDARG1").xref("ENSDARG1", "ZDB-GENE-9")

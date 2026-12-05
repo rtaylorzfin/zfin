@@ -167,6 +167,37 @@ public class EnsemblGeneLoaderDatabaseTest extends AbstractDatabaseTest {
     }
 
     @Test
+    public void ownedLinkIsRemovedWhenAManualLinkIsAddedOnAnotherGene() {
+        work(c -> {
+            EnsemblDatabase.AssemblyInfo a = z12ab(c);
+            EnsemblDatabase.Publications pubs = EnsemblDatabase.publications();
+            String owned = pubs.attribution();
+            List<String> g = freeGenes(c, a);
+            // the load owns (ENSDARG 1, gene 0); a curator then links the same ENSDARG to gene 1
+            String ownedId = insertLink(c, a, g.get(0), OWNED_ENSDARG, owned);
+            String manualId = insertLink(c, a, g.get(1), OWNED_ENSDARG, CURATION);
+            List<ExistingLink> links = List.of(new ExistingLink(OWNED_ENSDARG, g.get(0), Set.of(owned)),
+                    new ExistingLink(OWNED_ENSDARG, g.get(1), Set.of(CURATION)));
+            Map<String, ZfinGene> zfin = new TreeMap<>();
+            g.forEach(x -> zfin.put(x, new ZfinGene(x, x, "GENE")));
+            Input in = new Input("z12ab", Map.of(OWNED_ENSDARG, "protein_coding"), Map.of(), Map.of(),
+                    new NcbiEnsemblEvidence(Map.of("990010", Set.of(OWNED_ENSDARG)), Set.of(), "test"),
+                    Map.of(), Map.of(), zfin, Map.of(), Map.of(g.get(0), Set.of("990010")), Map.of(), Map.of(),
+                    links, pubs.managed());
+            Result result = EnsemblGeneMatcher.match(in);
+            assertEquals(PairOutcome.BLOCKED_BY_MANUAL_LINK, result.pairs().stream()
+                    .filter(p -> p.zdbId().equals(g.get(0))).findFirst().orElseThrow().outcome());
+            assertTrue("the manual link's transcripts load", result.transcriptPairs().contains(OWNED_ENSDARG + "|" + g.get(1)));
+            assertFalse(result.transcriptPairs().contains(OWNED_ENSDARG + "|" + g.get(0)));
+
+            EnsemblGeneLoader.Counts counts = EnsemblGeneLoader.apply(a, pubs, result);
+            assertEquals(1, counts.removed());
+            assertEquals("owned link is gone", 0, count(c, "select count(*) from db_link where dblink_zdb_id = ?", ownedId));
+            assertEquals("manual link stays", 1, count(c, "select count(*) from db_link where dblink_zdb_id = ?", manualId));
+        });
+    }
+
+    @Test
     public void rerunAddsAndRemovesNothing() {
         work(c -> {
             EnsemblDatabase.AssemblyInfo a = z12ab(c);
@@ -207,6 +238,30 @@ public class EnsemblGeneLoaderDatabaseTest extends AbstractDatabaseTest {
             // one of 20 is exactly 5%: at the cap aborts, below it does not
             Result none = EnsemblGeneMatcher.match(input(pubs, g, List.of()));
             assertFalse("no removals never aborts", none.exceedsRemovalCap(0));
+        });
+    }
+
+    @Test
+    public void startupFailsWithoutTheOldPublicationOrTheLoadRow() {
+        work(c -> {
+            try (var st = c.createStatement()) {
+                st.executeUpdate("delete from load_publication where lp_pub_zdb_id = 'ZDB-PUB-261020-6'");
+            }
+            try {
+                EnsemblDatabase.publications();
+                fail("the old mapping load's publication is not managed");
+            } catch (IllegalStateException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains("ZDB-PUB-261020-6"));
+            }
+            try (var st = c.createStatement()) {
+                st.executeUpdate("update load set ld_name = 'Ensembl (renamed by the test)' where ld_name = 'Ensembl'");
+            }
+            try {
+                EnsemblDatabase.publications();
+                fail("there is no Ensembl load row");
+            } catch (IllegalStateException e) {
+                assertTrue(e.getMessage(), e.getMessage().contains("load table"));
+            }
         });
     }
 

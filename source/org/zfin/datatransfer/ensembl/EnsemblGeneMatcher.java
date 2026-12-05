@@ -101,7 +101,7 @@ public final class EnsemblGeneMatcher {
     /** Why an existing link the load owns is no longer supported. */
     public enum Reason {
         XREF_CONFLICT, UNIPROT_CONFLICT, TYPE_MISMATCH, UNMAPPED_GENE_BIOTYPE,
-        NOT_ONE_TO_ONE, NCBI_CONTRADICTS, NO_EVIDENCE, NOT_IN_RELEASE
+        NOT_ONE_TO_ONE, NCBI_CONTRADICTS, NO_EVIDENCE, NOT_IN_RELEASE, BLOCKED_BY_MANUAL_LINK
     }
 
     public enum LinkKind {OWNED, MANUAL, MIXED}
@@ -370,17 +370,25 @@ public final class EnsemblGeneMatcher {
         PairOutcome outcome;
         String blockedBy = null;
         boolean bridge = p.source() == Source.Z11_BRIDGE;
+        // a manual link on another gene (same ENSDARG) or another ENSDARG (same gene) wins over a candidate, whether the
+        // candidate is new or the load already owns it (a manual link added later drops the owned one)
+        Set<String> otherGenes = new TreeSet<>(manualGenesByEnsdarg.getOrDefault(p.ensdarg(), Set.of()));
+        otherGenes.remove(p.zdbId());
+        Set<String> otherEnsdargs = new TreeSet<>(manualEnsdargsByGene.getOrDefault(p.zdbId(), Set.of()));
+        otherEnsdargs.remove(p.ensdarg());
+        boolean blocked = !otherGenes.isEmpty() || !otherEnsdargs.isEmpty();
+        boolean supported = true;
         if (link == null) {
-            Set<String> otherGenes = new TreeSet<>(manualGenesByEnsdarg.getOrDefault(p.ensdarg(), Set.of()));
-            otherGenes.remove(p.zdbId());
-            Set<String> otherEnsdargs = new TreeSet<>(manualEnsdargsByGene.getOrDefault(p.zdbId(), Set.of()));
-            otherEnsdargs.remove(p.ensdarg());
-            if (!otherGenes.isEmpty() || !otherEnsdargs.isEmpty()) {
+            if (blocked) {
                 outcome = PairOutcome.BLOCKED_BY_MANUAL_LINK;
                 blockedBy = String.join("|", otherGenes.isEmpty() ? otherEnsdargs : otherGenes);
             } else {
                 outcome = bridge ? PairOutcome.LOADED_Z11_BRIDGE : PairOutcome.LOADED_NEW;
             }
+        } else if (blocked && isOwned(link, managed)) {
+            outcome = PairOutcome.BLOCKED_BY_MANUAL_LINK;
+            blockedBy = String.join("|", otherGenes.isEmpty() ? otherEnsdargs : otherGenes);
+            supported = false; // linkResult removes the owned link (or only its load attribution, if it is mixed)
         } else if (isManual(link, managed)) {
             outcome = PairOutcome.MANUAL_LINK_CONFIRMED;
         } else {
@@ -388,7 +396,7 @@ public final class EnsemblGeneMatcher {
         }
         return new PairResult(p.zdbId(), p.ensdarg(), p.source(), p.sorting(), p.xref(), p.uniprot(), p.type(),
                 p.xrefGenes(), p.uniprotGenes(), p.uniprotAgreesWithNcbiNotXref(), p.build55Only(), outcome, blockedBy,
-                true, p.uniprotPrevious());
+                supported, p.uniprotPrevious());
     }
 
     private static LinkResult linkResult(Input in, Resolver ids, ExistingLink l, PairResult pair,
@@ -465,6 +473,7 @@ public final class EnsemblGeneMatcher {
                 case TYPE_MISMATCH -> Reason.TYPE_MISMATCH;
                 case UNMAPPED_GENE_BIOTYPE -> Reason.UNMAPPED_GENE_BIOTYPE;
                 case ONE_TO_N, N_TO_ONE, N_TO_M -> Reason.NOT_ONE_TO_ONE;
+                case BLOCKED_BY_MANUAL_LINK -> Reason.BLOCKED_BY_MANUAL_LINK;
                 default -> Reason.NO_EVIDENCE;
             };
         }
