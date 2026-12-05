@@ -41,7 +41,7 @@ public class EnsemblMatchController {
                 select r.assembly, r.ensdarg, r.zdbId, r.outcome, r.detail, r.source, r.sorting, r.ncbiGeneIds, r.xrefState, r.xrefZfinIds,
                        r.uniprotState, r.uniprotPreviousState, r.uniprotAccessions, r.uniprotZfinIds, r.uniprotAgreesNcbiNotXref,
                        r.geneBiotype, r.zfinType, r.build55Only, r.runDate
-                  from EnsemblLoadGeneResult r where """ + where + " order by r.assembly, r.ensdarg", Object[].class)
+                  from EnsemblLoadGeneResult r""" + " where " + where + " order by r.assembly, r.ensdarg", Object[].class)
                 .setParameter("key", key);
         if (!byEnsdarg && ensdarg != null) {
             query.setParameter("ensdarg", ensdarg);
