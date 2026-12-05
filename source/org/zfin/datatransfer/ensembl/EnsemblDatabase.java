@@ -27,6 +27,8 @@ import static org.zfin.repository.RepositoryFactory.*;
 final class EnsemblDatabase {
 
     static final String LOAD_NAME = "Ensembl";
+    /** The publication of the old mapping load: always in the managed set, so its links stay owned and removable. */
+    static final String OLD_LOAD_PUBLICATION = "ZDB-PUB-261020-6";
 
     private EnsemblDatabase() {
     }
@@ -91,6 +93,12 @@ final class EnsemblDatabase {
     static Publications publications() {
         Set<String> managed = new TreeSet<>();
         String attribution = null;
+        Long loads = HibernateUtil.currentSession().createQuery("select count(*) from Load where name = :name", Long.class)
+                .setParameter("name", LOAD_NAME).uniqueResult();
+        if (loads == null || loads == 0) {
+            throw new IllegalStateException("There is no '" + LOAD_NAME + "' row in the load table: the migration "
+                    + "0110-ZFIN-10629-ensembl-load.sql has not run. Nothing was done.");
+        }
         List<Object[]> rows = HibernateUtil.currentSession().createNativeQuery("""
                 select lp_pub_zdb_id, lp_precedence from load_publication join load on lp_ld_id = ld_id
                  where ld_name = :name and lp_load_managed order by lp_precedence nulls last, lp_pub_zdb_id""")
@@ -104,6 +112,11 @@ final class EnsemblDatabase {
         if (managed.isEmpty()) {
             throw new IllegalStateException("The '" + LOAD_NAME + "' load has no managed publication in load_publication. "
                     + "Add one row (lp_load_managed = true, lp_precedence = 1) for the publication new links are attributed to.");
+        }
+        if (!managed.contains(OLD_LOAD_PUBLICATION)) {
+            throw new IllegalStateException("The '" + LOAD_NAME + "' load's managed publications " + managed + " do not include "
+                    + OLD_LOAD_PUBLICATION + " (the old mapping load's publication); without it its links would not be owned. "
+                    + "The migration 0110-ZFIN-10629-ensembl-load.sql inserts that row.");
         }
         if (attribution == null) {
             throw new IllegalStateException("None of the '" + LOAD_NAME + "' load's managed publications has lp_precedence = 1; "

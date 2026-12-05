@@ -5,17 +5,24 @@
 -- Load-Ensembl-Transcripts-z12ab-z12tu-z13ab.
 --
 -- The "Ensembl" load owns the Ensembl(<assembly>) gene links that carry one of its managed publications
--- (load_publication.lp_load_managed). Its publications are DATA, not part of this migration: before the first run, add
--- one row per managed publication (see the PR description). The row with lp_precedence = 1 is the publication new
--- links and transcripts are attributed to; it must be managed too.
+-- (load_publication.lp_load_managed). ZDB-PUB-261020-6, the publication of the old mapping load (an existing production
+-- publication), is inserted here so the 41k links it attributed stay owned and removable. The publication new links and
+-- transcripts are attributed to does not exist yet: it is a deploy step (see the PR description), one more row, managed,
+-- with lp_precedence = 1. The load refuses to start without both.
 --
 --   insert into load_publication (lp_ld_id, lp_pub_zdb_id, lp_precedence, lp_matching_logic, lp_load_managed)
 --   select ld_id, 'ZDB-PUB-...', 1, 'Ensembl gene links added by the weekly Ensembl load', true from load where ld_name = 'Ensembl';
 
 insert into load (ld_name, ld_description)
 select 'Ensembl',
-       'Ensembl gene (ENSDARG) links and transcripts (ENSDARTs) for the current assemblies (Load-Ensembl_w job): ZFIN gene, to its NCBI Gene ID, to NCBI gene2ensembl, to ENSDARG, kept only when 1:1 and when Ensembl''s xref and UniProt do not disagree.'
+       'Ensembl gene (ENSDARG) links and transcripts (ENSDARTs) for the current assemblies (Load-Ensembl_w job): ZFIN gene, to its NCBI Gene ID, to NCBI gene2ensembl, to ENSDARG (genes with no NCBI Gene ID: through their GRCz11 ENSDARG and the frozen z11 to z12 mapping), kept only when 1:1 and when Ensembl''s xref and UniProt do not disagree. Manually added links are never removed and win over a conflicting load link.'
  where not exists (select 1 from load where ld_name = 'Ensembl');
+
+insert into load_publication (lp_ld_id, lp_pub_zdb_id, lp_precedence, lp_matching_logic, lp_load_managed)
+select ld_id, 'ZDB-PUB-261020-6', 2, 'Gene links of the old Ensembl mapping load: owned by the weekly load, removable', true
+  from load
+ where ld_name = 'Ensembl'
+   and not exists (select 1 from load_publication where lp_ld_id = ld_id and lp_pub_zdb_id = 'ZDB-PUB-261020-6');
 
 -- What the last committed run decided for each ENSDARG and ZFIN gene, for the per-gene page
 -- (/action/marker/ensembl-match/{zdbId}). A committed run replaces the rows of the assemblies it loaded.
@@ -46,4 +53,5 @@ create index if not exists elgr_ensdarg_idx on ensembl_load_gene_result (elgr_en
 create index if not exists elgr_assembly_idx on ensembl_load_gene_result (elgr_assembly);
 
 --rollback drop table if exists ensembl_load_gene_result;
+--rollback delete from load_publication where lp_pub_zdb_id = 'ZDB-PUB-261020-6' and lp_ld_id in (select ld_id from load where ld_name = 'Ensembl');
 --rollback delete from load where ld_name = 'Ensembl' and not exists (select 1 from load_file where lf_ld_id = ld_id);
