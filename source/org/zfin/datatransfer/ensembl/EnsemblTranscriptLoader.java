@@ -39,7 +39,8 @@ import static org.zfin.repository.RepositoryFactory.*;
  */
 final class EnsemblTranscriptLoader {
 
-    static final String OWNER_ZDB_ID = "ZDB-PERS-060413-1";
+    // The person who owns the created transcripts (the same as the 10613 transcript load; the GRCz11 load uses a different owner).
+    static final String OWNER_ZDB_ID = "ZDB-PERS-210917-1";
     static final String ANNOTATION_METHOD = "Ensembl";
     static final String TU_GENOTYPE = "ZDB-GENO-990623-3";
     static final String AB_GENOTYPE = "ZDB-GENO-960809-7";
