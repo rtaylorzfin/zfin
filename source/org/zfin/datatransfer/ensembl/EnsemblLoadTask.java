@@ -194,6 +194,7 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
         List<AssemblyRun> runs = new ArrayList<>();
         EnsemblLoadReport.RunInfo[] info = new EnsemblLoadReport.RunInfo[1];
         Map<String, Integer> unmappedBiotypes = new TreeMap<>();
+        Map<String, Integer> unmappedBefore = null;
         boolean complete = true;
 
         if (runMode == RunMode.ON_NEW_RELEASE && !check.anyNewRelease()) {
@@ -209,6 +210,7 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
         List<String> frozenLines = new ArrayList<>();
         for (AssemblyCheck c : check.checks()) {
             AssemblyRun run = new AssemblyRun();
+            unmappedBefore = new TreeMap<>(unmappedBiotypes);
             run.assembly = EnsemblDatabase.code(c.assembly());
             run.release = c.latest();
             run.maxRemovals = maxRemovals;
@@ -256,11 +258,14 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
                     process(assembly, pubs[0], run, c, xref, fasta, theEvidence, theMapping, xrefFile, cdnaFile, unmappedBiotypes);
                     if (dryRun || run.status.equals("ABORTED_CAP")) {
                         session.getTransaction().rollback();
+                        // entities persisted in the rolled-back transaction must not be flushed into the next assembly's
+                        session.clear();
                     } else {
                         session.getTransaction().commit();
                     }
                 } catch (RuntimeException e) {
                     session.getTransaction().rollback();
+                    session.clear();
                     throw e;
                 }
                 if (run.status.equals("ABORTED_CAP")) {
@@ -269,7 +274,18 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
             } catch (IOException | RuntimeException e) {
                 log.error("Ensembl load failed for " + c.assembly(), e);
                 run.status = "FAILED";
-                run.note = e.toString();
+                run.note = e.toString() + " (nothing was written for this assembly; its rows are left out of the report)";
+                // the transaction was rolled back, so what this assembly had worked out was not applied: drop it from the report
+                run.rows.clear();
+                run.result = null;
+                run.input = null;
+                run.counts = null;
+                run.transcriptCounts.clear();
+                run.geneResultRows = 0;
+                if (unmappedBefore != null) {
+                    unmappedBiotypes.clear();
+                    unmappedBiotypes.putAll(unmappedBefore);
+                }
                 complete = false;
             }
         }
