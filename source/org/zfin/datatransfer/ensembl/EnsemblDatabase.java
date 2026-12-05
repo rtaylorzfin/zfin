@@ -1,12 +1,15 @@
 package org.zfin.datatransfer.ensembl;
 
+import org.hibernate.Session;
 import org.zfin.datatransfer.ensembl.EnsemblGeneMatcher.ExistingLink;
 import org.zfin.datatransfer.ensembl.EnsemblGeneMatcher.ZfinGene;
+import org.zfin.framework.HibernateUtil;
+import org.zfin.infrastructure.RecordAttribution;
+import org.zfin.sequence.ForeignDB;
+import org.zfin.sequence.ForeignDBDataType;
+import org.zfin.sequence.ReferenceDatabase;
+import org.zfin.sequence.gff.Assembly;
 
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -14,9 +17,12 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
+import static org.zfin.repository.RepositoryFactory.*;
+
 /**
- * JDBC reads of the ZFIN side of the Ensembl load, and the small lookups the loaders share. Reference databases are
- * found by name, never by ZDB ID: the {@code foreign_db_contains} IDs differ between database copies.
+ * Reads of the ZFIN side of the Ensembl load, and the small lookups the loaders share, through the Hibernate repositories
+ * (HQL projections, no entities loaded for the bulk reads). Reference databases are found by name, never by ZDB ID: the
+ * {@code foreign_db_contains} IDs differ between database copies.
  */
 final class EnsemblDatabase {
 
@@ -25,40 +31,26 @@ final class EnsemblDatabase {
     private EnsemblDatabase() {
     }
 
-    /** What the load needs to know about one assembly in this database. */
-    record Assembly(long id, String name, String code, String gcfIdentifier, String geneFdbcont) {
+    /** What the load needs to know about one assembly in this database. {@code geneFdbcont} is the ID of its Ensembl(name) reference database. */
+    record AssemblyInfo(long id, String name, String code, String gcfIdentifier, String geneFdbcont) {
     }
 
     /** The configuration in {@code load_publication}: the managed set, and the publication new links are attributed to. */
     record Publications(Set<String> managed, String attribution) {
     }
 
-    static List<String[]> query(Connection c, String sql, Object... params) throws SQLException {
-        List<String[]> rows = new ArrayList<>();
-        try (PreparedStatement st = c.prepareStatement(sql)) {
-            for (int i = 0; i < params.length; i++) {
-                st.setObject(i + 1, params[i]);
-            }
-            try (ResultSet rs = st.executeQuery()) {
-                int columns = rs.getMetaData().getColumnCount();
-                while (rs.next()) {
-                    String[] row = new String[columns];
-                    for (int i = 0; i < columns; i++) {
-                        row[i] = rs.getString(i + 1);
-                    }
-                    rows.add(row);
-                }
-            }
+    /** The lookup the load makes by name: exactly one row, or the "Expected exactly one ..." error. */
+    static <T> T exactlyOne(String what, java.util.function.Supplier<T> lookup) {
+        T found;
+        try {
+            found = lookup.get();
+        } catch (jakarta.persistence.NonUniqueResultException | org.hibernate.NonUniqueResultException e) {
+            throw new IllegalStateException("Expected exactly one " + what + " but found more", e);
         }
-        return rows;
-    }
-
-    static String single(Connection c, String what, String sql, Object... params) throws SQLException {
-        List<String[]> rows = query(c, sql, params);
-        if (rows.size() != 1) {
-            throw new IllegalStateException("Expected exactly one " + what + " but found " + rows.size());
+        if (found == null) {
+            throw new IllegalStateException("Expected exactly one " + what + " but found 0");
         }
-        return rows.get(0)[0];
+        return found;
     }
 
     /** {@code GRCz12ab} to {@code z12ab}: the name the frozen files and the reports use. */
@@ -66,31 +58,47 @@ final class EnsemblDatabase {
         return assemblyName.startsWith("GRC") ? assemblyName.substring(3) : assemblyName;
     }
 
+    /** The Zebrafish "summary page" reference database named {@code name} (a gene page link: Gene, Ensembl(GRCz12ab), ...), or null. */
+    static ReferenceDatabase summaryPageDatabase(String name) {
+        ForeignDB.AvailableName available;
+        try {
+            available = ForeignDB.AvailableName.getType(name);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        return getSequenceRepository().getReferenceDatabase(available, ForeignDBDataType.DataType.OTHER,
+                ForeignDBDataType.SuperType.SUMMARY_PAGE, org.zfin.Species.Type.ZEBRAFISH);
+    }
+
     /** The current assemblies ZFIN loads Ensembl data for: current, with a GenBank identifier and an Ensembl(name) database. */
-    static List<Assembly> trackedAssemblies(Connection c) throws SQLException {
-        List<Assembly> out = new ArrayList<>();
-        for (String[] r : query(c, """
-                select a_pk_id, a_name, a_gcf_identifier, fdbcont_zdb_id
-                  from assembly
-                  join foreign_db on fdb_db_name = 'Ensembl(' || a_name || ')'
-                  join foreign_db_contains on fdbcont_fdb_db_id = fdb_db_pk_id and fdbcont_organism_common_name = 'Zebrafish'
-                 where a_is_current and a_gcf_identifier is not null
-                 order by a_name""")) {
-            out.add(new Assembly(Long.parseLong(r[0]), r[1], code(r[1]), r[2], r[3]));
+    static List<AssemblyInfo> trackedAssemblies() {
+        List<AssemblyInfo> out = new ArrayList<>();
+        for (Assembly a : HibernateUtil.currentSession().createQuery(
+                "from Assembly a where a.current = true and a.gcfIdentifier is not null order by a.name", Assembly.class).list()) {
+            ReferenceDatabase database = summaryPageDatabase("Ensembl(" + a.getName() + ")");
+            if (database != null) {
+                out.add(new AssemblyInfo(a.getId(), a.getName(), code(a.getName()), a.getGcfIdentifier(), database.getZdbID()));
+            }
         }
         return out;
     }
 
-    /** The load's publications: every {@code lp_load_managed} row, and the precedence 1 one is where new links go. */
-    static Publications publications(Connection c) throws SQLException {
+    /**
+     * The load's publications: every {@code lp_load_managed} row, and the precedence 1 one is where new links go.
+     * Native SQL: {@code load_publication} has no entity.
+     */
+    @SuppressWarnings("unchecked")
+    static Publications publications() {
         Set<String> managed = new TreeSet<>();
         String attribution = null;
-        for (String[] r : query(c, """
+        List<Object[]> rows = HibernateUtil.currentSession().createNativeQuery("""
                 select lp_pub_zdb_id, lp_precedence from load_publication join load on lp_ld_id = ld_id
-                 where ld_name = ? and lp_load_managed order by lp_precedence nulls last, lp_pub_zdb_id""", LOAD_NAME)) {
-            managed.add(r[0]);
-            if ("1".equals(r[1])) {
-                attribution = r[0];
+                 where ld_name = :name and lp_load_managed order by lp_precedence nulls last, lp_pub_zdb_id""")
+                .setParameter("name", LOAD_NAME).getResultList();
+        for (Object[] r : rows) {
+            managed.add((String) r[0]);
+            if (r[1] != null && ((Number) r[1]).intValue() == 1) {
+                attribution = (String) r[0];
             }
         }
         if (managed.isEmpty()) {
@@ -105,12 +113,13 @@ final class EnsemblDatabase {
     }
 
     /** The last Ensembl release processed for an assembly (from the load_file_log of its files), or null. */
-    static String lastRelease(Connection c, String accession) throws SQLException {
-        String folder = EnsemblDatabase.folderPattern(accession);
-        List<String[]> rows = query(c, """
-                select max(lfl_release_number) from load_file_log
-                 where lfl_load_name = ? and lfl_processed_date is not null and lfl_source like ?""", LOAD_NAME, folder);
-        return rows.isEmpty() ? null : rows.get(0)[0];
+    static String lastRelease(String accession) {
+        return HibernateUtil.currentSession().createQuery("""
+                        select max(l.releaseNumber) from LoadFileLog l
+                         where l.loadName = :name and l.processedDate is not null and l.source like :folder""", String.class)
+                .setParameter("name", LOAD_NAME)
+                .setParameter("folder", folderPattern(accession))
+                .uniqueResult();
     }
 
     /** {@code GCA_052040795.1} to a LIKE pattern for its folder: {@code %/GCA/052/040/795/1/ensembl/%}. */
@@ -122,44 +131,32 @@ final class EnsemblDatabase {
         return "%/GCA/" + m.group(1) + "/" + m.group(2) + "/" + m.group(3) + "/" + m.group(4) + "/ensembl/%";
     }
 
-    private static String fdbcont(Connection c, String what, String sql, Object... params) throws SQLException {
-        return single(c, what, sql, params);
-    }
-
     /** Reads everything the matcher needs from ZFIN for one assembly, into an {@link EnsemblGeneMatcher.Input}. */
-    static EnsemblGeneMatcher.Input matcherInput(Connection c, Assembly assembly, Publications pubs,
+    @SuppressWarnings("unchecked")
+    static EnsemblGeneMatcher.Input matcherInput(AssemblyInfo assembly, Publications pubs,
                                                  Map<String, String> geneBiotypes, EnsemblXrefFile xref,
-                                                 NcbiEnsemblEvidence ncbi, Z11Z12Mapping mapping) throws SQLException {
-        String ncbiFdbcont = fdbcont(c, "Zebrafish NCBI Gene reference database", """
-                select fdbcont_zdb_id from foreign_db_contains join foreign_db on fdbcont_fdb_db_id = fdb_db_pk_id
-                 where fdb_db_name = 'Gene' and fdbcont_organism_common_name = 'Zebrafish'""");
-        String uniprotFdbcont = fdbcont(c, "Zebrafish UniProtKB polypeptide reference database", """
-                select fdbcont_zdb_id from foreign_db_contains join foreign_db on fdbcont_fdb_db_id = fdb_db_pk_id
-                  join foreign_db_data_type on fdbcont_fdbdt_id = fdbdt_pk_id
-                 where fdb_db_name = 'UniProtKB' and fdbcont_organism_common_name = 'Zebrafish' and fdbdt_data_type = 'Polypeptide'""");
-        String z11Fdbcont = fdbcont(c, "Zebrafish Ensembl(GRCz11) reference database", """
-                select fdbcont_zdb_id from foreign_db_contains join foreign_db on fdbcont_fdb_db_id = fdb_db_pk_id
-                 where fdb_db_name = 'Ensembl(GRCz11)' and fdbcont_organism_common_name = 'Zebrafish'""");
+                                                 NcbiEnsemblEvidence ncbi, Z11Z12Mapping mapping) {
+        Session session = HibernateUtil.currentSession();
+        ReferenceDatabase ncbiDatabase = exactlyOne("Zebrafish NCBI Gene reference database", () -> summaryPageDatabase("Gene"));
+        ReferenceDatabase uniprotDatabase = exactlyOne("Zebrafish UniProtKB polypeptide reference database", () -> getSequenceRepository().getReferenceDatabase(
+                ForeignDB.AvailableName.UNIPROTKB, ForeignDBDataType.DataType.POLYPEPTIDE, ForeignDBDataType.SuperType.SEQUENCE, org.zfin.Species.Type.ZEBRAFISH));
+        ReferenceDatabase z11Database = exactlyOne("Zebrafish Ensembl(GRCz11) reference database", () -> summaryPageDatabase("Ensembl(GRCz11)"));
 
         Map<String, ZfinGene> genes = new TreeMap<>();
-        for (String[] r : query(c, """
-                select mrkr_zdb_id, mrkr_abbrev, mrkr_type from marker
-                 where mrkr_type in (select mtgrpmem_mrkr_type from marker_type_group_member where mtgrpmem_mrkr_type_group = 'GENEDOM')""")) {
+        for (String[] r : getMarkerRepository().getGeneDomainMarkerRows()) {
             genes.put(r[0], new ZfinGene(r[0], r[1], r[2]));
         }
+        // Native SQL: zdb_replaced_data has no entity
         Map<String, String> replaced = new TreeMap<>();
-        for (String[] r : query(c, "select zrepld_old_zdb_id, zrepld_new_zdb_id from zdb_replaced_data")) {
-            replaced.put(r[0], r[1]);
+        for (Object[] r : (List<Object[]>) session.createNativeQuery("select zrepld_old_zdb_id, zrepld_new_zdb_id from zdb_replaced_data").getResultList()) {
+            replaced.put((String) r[0], (String) r[1]);
         }
-        Map<String, Set<String>> ncbiIds = byGene(c, ncbiFdbcont);
-        Map<String, Set<String>> z11 = byGene(c, z11Fdbcont);
-        Map<String, Set<String>> genesByUniprot = new TreeMap<>();
-        for (String[] r : query(c, "select dblink_acc_num, dblink_linked_recid from db_link where dblink_fdbcont_zdb_id = ?", uniprotFdbcont)) {
-            genesByUniprot.computeIfAbsent(r[0], k -> new TreeSet<>()).add(r[1]);
-        }
+        Map<String, Set<String>> ncbiIds = new TreeMap<>(getSequenceRepository().getAccessionsByLinkedRecordId(ncbiDatabase));
+        Map<String, Set<String>> z11 = new TreeMap<>(getSequenceRepository().getAccessionsByLinkedRecordId(z11Database));
+        Map<String, Set<String>> genesByUniprot = new TreeMap<>(getSequenceRepository().getLinkedRecordIdsByAccession(uniprotDatabase));
         List<ExistingLink> links = new ArrayList<>();
-        for (Object[] l : existingLinks(c, assembly)) {
-            links.add((ExistingLink) l[0]);
+        for (ExistingLinkRow l : existingLinks(assembly)) {
+            links.add(l.link());
         }
         String column = assembly.code();
         return new EnsemblGeneMatcher.Input(assembly.code(), geneBiotypes, xref.zfinIdsByEnsdarg(), xref.uniprotByEnsdarg(), ncbi,
@@ -167,30 +164,23 @@ final class EnsemblDatabase {
                 pubs.managed());
     }
 
-    private static Map<String, Set<String>> byGene(Connection c, String fdbcont) throws SQLException {
-        Map<String, Set<String>> map = new TreeMap<>();
-        for (String[] r : query(c, "select dblink_acc_num, dblink_linked_recid from db_link where dblink_fdbcont_zdb_id = ?", fdbcont)) {
-            map.computeIfAbsent(r[1], k -> new TreeSet<>()).add(r[0]);
-        }
-        return map;
+    /** One existing Ensembl link of the assembly and its db_link ZDB ID. */
+    record ExistingLinkRow(ExistingLink link, String dblinkId) {
     }
 
-    /** The assembly's Ensembl links: {@code [ExistingLink, dblink ZDB ID]}. */
-    static List<Object[]> existingLinks(Connection c, Assembly assembly) throws SQLException {
-        List<Object[]> out = new ArrayList<>();
-        for (String[] r : query(c, """
-                select dblink_acc_num, dblink_linked_recid, dblink_zdb_id,
-                       coalesce(string_agg(recattrib_source_zdb_id, '|' order by recattrib_source_zdb_id), '')
-                  from db_link left join record_attribution on recattrib_data_zdb_id = dblink_zdb_id
-                 where dblink_fdbcont_zdb_id = ?
-                 group by dblink_zdb_id, dblink_acc_num, dblink_linked_recid
-                 order by dblink_linked_recid, dblink_acc_num""", assembly.geneFdbcont())) {
-            Set<String> attributions = new TreeSet<>();
-            if (!r[3].isEmpty()) {
-                attributions.addAll(List.of(r[3].split("\\|")));
-            }
-            out.add(new Object[]{new ExistingLink(r[0], r[1], attributions), r[2]});
+    /** The assembly's Ensembl links, ordered by gene and ENSDARG, with all their attributions. */
+    static List<ExistingLinkRow> existingLinks(AssemblyInfo assembly) {
+        ReferenceDatabase database = HibernateUtil.currentSession().getReference(ReferenceDatabase.class, assembly.geneFdbcont());
+        Map<String, Set<String>> attributions = getInfrastructureRepository().getAttributionSourcesOfDBLinks(database);
+        List<ExistingLinkRow> out = new ArrayList<>();
+        for (String[] r : getSequenceRepository().getDBLinkRows(database)) {
+            out.add(new ExistingLinkRow(new ExistingLink(r[0], r[1], attributions.getOrDefault(r[2], new TreeSet<>())), r[2]));
         }
         return out;
+    }
+
+    /** The ZDB IDs of the records attributed to {@code pub} with the standard attribution type. */
+    static Set<String> attributed(String pub) {
+        return getInfrastructureRepository().getAttributedDataIds(pub, RecordAttribution.SourceType.STANDARD);
     }
 }

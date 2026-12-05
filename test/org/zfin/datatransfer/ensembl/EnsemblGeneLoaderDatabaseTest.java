@@ -39,12 +39,12 @@ public class EnsemblGeneLoaderDatabaseTest extends AbstractDatabaseTest {
         });
     }
 
-    private static EnsemblDatabase.Assembly z12ab(Connection c) throws Exception {
-        return EnsemblDatabase.trackedAssemblies(c).stream().filter(a -> a.code().equals("z12ab")).findFirst().orElseThrow();
+    private static EnsemblDatabase.AssemblyInfo z12ab(Connection c) throws Exception {
+        return EnsemblDatabase.trackedAssemblies().stream().filter(a -> a.code().equals("z12ab")).findFirst().orElseThrow();
     }
 
-    private static String insertLink(Connection c, EnsemblDatabase.Assembly a, String gene, String ensdarg, String... pubs) throws Exception {
-        String id = EnsemblDatabase.single(c, "id", "select get_id_and_insert_active_data('DBLINK')");
+    private static String insertLink(Connection c, EnsemblDatabase.AssemblyInfo a, String gene, String ensdarg, String... pubs) throws Exception {
+        String id = single(c, "id", "select get_id_and_insert_active_data('DBLINK')");
         try (var s = c.prepareStatement("insert into db_link (dblink_linked_recid, dblink_acc_num, dblink_zdb_id, dblink_fdbcont_zdb_id) values (?,?,?,?)")) {
             s.setString(1, gene);
             s.setString(2, ensdarg);
@@ -67,14 +67,39 @@ public class EnsemblGeneLoaderDatabaseTest extends AbstractDatabaseTest {
         return id;
     }
 
+    private static List<String[]> query(Connection c, String sql, Object... params) throws Exception {
+        List<String[]> rows = new ArrayList<>();
+        try (var st = c.prepareStatement(sql)) {
+            for (int i = 0; i < params.length; i++) {
+                st.setObject(i + 1, params[i]);
+            }
+            try (var rs = st.executeQuery()) {
+                while (rs.next()) {
+                    String[] row = new String[rs.getMetaData().getColumnCount()];
+                    for (int i = 0; i < row.length; i++) {
+                        row[i] = rs.getString(i + 1);
+                    }
+                    rows.add(row);
+                }
+            }
+        }
+        return rows;
+    }
+
+    private static String single(Connection c, String what, String sql, Object... params) throws Exception {
+        List<String[]> rows = query(c, sql, params);
+        assertEquals(what, 1, rows.size());
+        return rows.get(0)[0];
+    }
+
     private static int count(Connection c, String sql, Object... params) throws Exception {
-        return Integer.parseInt(EnsemblDatabase.single(c, "count", sql, params));
+        return Integer.parseInt(single(c, "count", sql, params));
     }
 
     /** Four real genes with no GRCz12ab link. */
-    private static List<String> freeGenes(Connection c, EnsemblDatabase.Assembly a) throws Exception {
+    private static List<String> freeGenes(Connection c, EnsemblDatabase.AssemblyInfo a) throws Exception {
         List<String> genes = new ArrayList<>();
-        for (String[] r : EnsemblDatabase.query(c, """
+        for (String[] r : query(c, """
                 select mrkr_zdb_id from marker where mrkr_type = 'GENE'
                    and not exists (select 1 from db_link where dblink_linked_recid = mrkr_zdb_id and dblink_fdbcont_zdb_id = ?)
                  order by mrkr_zdb_id limit 4""", a.geneFdbcont())) {
@@ -102,8 +127,8 @@ public class EnsemblGeneLoaderDatabaseTest extends AbstractDatabaseTest {
     @Test
     public void addsRemovesAndKeepsAsTheRuleSays() {
         work(c -> {
-            EnsemblDatabase.Assembly a = z12ab(c);
-            EnsemblDatabase.Publications pubs = EnsemblDatabase.publications(c);
+            EnsemblDatabase.AssemblyInfo a = z12ab(c);
+            EnsemblDatabase.Publications pubs = EnsemblDatabase.publications();
             String owned = pubs.attribution();
             List<String> g = freeGenes(c, a);
             String ownedId = insertLink(c, a, g.get(0), OWNED_ENSDARG, owned);
@@ -119,7 +144,7 @@ public class EnsemblGeneLoaderDatabaseTest extends AbstractDatabaseTest {
             assertEquals(2, result.ownedLinks());
             assertEquals(1, result.additions().size());
 
-            EnsemblGeneLoader.Counts counts = EnsemblGeneLoader.apply(c, a, pubs, result);
+            EnsemblGeneLoader.Counts counts = EnsemblGeneLoader.apply(a, pubs, result);
             assertEquals(1, counts.added());
             assertEquals(1, counts.removed());
             assertEquals(1, counts.attributionRemoved());
@@ -144,21 +169,21 @@ public class EnsemblGeneLoaderDatabaseTest extends AbstractDatabaseTest {
     @Test
     public void rerunAddsAndRemovesNothing() {
         work(c -> {
-            EnsemblDatabase.Assembly a = z12ab(c);
-            EnsemblDatabase.Publications pubs = EnsemblDatabase.publications(c);
+            EnsemblDatabase.AssemblyInfo a = z12ab(c);
+            EnsemblDatabase.Publications pubs = EnsemblDatabase.publications();
             List<String> g = freeGenes(c, a);
             Result first = EnsemblGeneMatcher.match(input(pubs, g, List.of()));
-            assertEquals(1, EnsemblGeneLoader.apply(c, a, pubs, first).added());
+            assertEquals(1, EnsemblGeneLoader.apply(a, pubs, first).added());
             List<ExistingLink> now = new ArrayList<>();
-            for (Object[] l : EnsemblDatabase.existingLinks(c, a)) {
-                ExistingLink link = (ExistingLink) l[0];
+            for (EnsemblDatabase.ExistingLinkRow l : EnsemblDatabase.existingLinks(a)) {
+                ExistingLink link = l.link();
                 if (link.ensdarg().equals(NEW_ENSDARG)) {
                     now.add(link);
                 }
             }
             assertEquals(1, now.size());
             Result second = EnsemblGeneMatcher.match(input(pubs, g, now));
-            EnsemblGeneLoader.Counts counts = EnsemblGeneLoader.apply(c, a, pubs, second);
+            EnsemblGeneLoader.Counts counts = EnsemblGeneLoader.apply(a, pubs, second);
             assertEquals(0, counts.added());
             assertEquals(0, counts.removed());
             assertEquals(0, counts.attributionRemoved());
@@ -169,8 +194,8 @@ public class EnsemblGeneLoaderDatabaseTest extends AbstractDatabaseTest {
     @Test
     public void capGuardStopsAtTheLimit() {
         work(c -> {
-            EnsemblDatabase.Assembly a = z12ab(c);
-            EnsemblDatabase.Publications pubs = EnsemblDatabase.publications(c);
+            EnsemblDatabase.AssemblyInfo a = z12ab(c);
+            EnsemblDatabase.Publications pubs = EnsemblDatabase.publications();
             List<String> g = freeGenes(c, a);
             String owned = pubs.attribution();
             // 2 owned links, both unsupported: 100% removals
@@ -188,8 +213,8 @@ public class EnsemblGeneLoaderDatabaseTest extends AbstractDatabaseTest {
     @Test
     public void releaseAndPublicationConfigurationAreReadFromTheDatabase() {
         work(c -> {
-            assertFalse(EnsemblDatabase.trackedAssemblies(c).isEmpty());
-            EnsemblDatabase.Publications pubs = EnsemblDatabase.publications(c);
+            assertFalse(EnsemblDatabase.trackedAssemblies().isEmpty());
+            EnsemblDatabase.Publications pubs = EnsemblDatabase.publications();
             assertTrue(pubs.managed().contains(pubs.attribution()));
         });
     }

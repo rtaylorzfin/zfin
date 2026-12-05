@@ -6,6 +6,9 @@ import org.zfin.datatransfer.ensembl.EnsemblGeneMatcher.*;
 import org.zfin.datatransfer.ensembl.EnsemblLoadReport.AssemblyRun;
 import org.zfin.datatransfer.ensembl.EnsemblReleaseCheck.AssemblyCheck;
 import org.zfin.datatransfer.ensembl.EnsemblReleaseCheck.Status;
+import org.zfin.datatransfer.persistence.Load;
+import org.zfin.datatransfer.persistence.LoadFile;
+import org.zfin.datatransfer.persistence.LoadFileLog;
 import org.zfin.datatransfer.service.DownloadService;
 import org.zfin.framework.HibernateUtil;
 import org.zfin.ontology.datatransfer.AbstractScriptWrapper;
@@ -20,7 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.MessageDigest;
-import java.sql.Connection;
+
 import java.util.*;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
@@ -155,25 +158,23 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
         Files.createDirectories(downloadDir);
         Session session = HibernateUtil.currentSession();
         session.beginTransaction();
-        List<EnsemblDatabase.Assembly> tracked = new ArrayList<>();
+        List<EnsemblDatabase.AssemblyInfo> tracked = new ArrayList<>();
         EnsemblDatabase.Publications[] pubs = new EnsemblDatabase.Publications[1];
         Map<String, String> lastLoaded = new TreeMap<>();
         try {
-            session.doWork(c -> {
-                for (EnsemblDatabase.Assembly a : EnsemblDatabase.trackedAssemblies(c)) {
-                    if (assemblyFilter.isEmpty() || assemblyFilter.equals(a.name()) || assemblyFilter.equals(a.code())) {
-                        tracked.add(a);
-                    }
+            for (EnsemblDatabase.AssemblyInfo a : EnsemblDatabase.trackedAssemblies()) {
+                if (assemblyFilter.isEmpty() || assemblyFilter.equals(a.name()) || assemblyFilter.equals(a.code())) {
+                    tracked.add(a);
                 }
-                pubs[0] = EnsemblDatabase.publications(c);
-                for (EnsemblDatabase.Assembly a : tracked) {
-                    String accession = EnsemblReleaseCheck.genbankAccession(a.gcfIdentifier());
-                    String last = accession == null ? null : EnsemblDatabase.lastRelease(c, accession);
-                    if (last != null) {
-                        lastLoaded.put(a.name(), last);
-                    }
+            }
+            pubs[0] = EnsemblDatabase.publications();
+            for (EnsemblDatabase.AssemblyInfo a : tracked) {
+                String accession = EnsemblReleaseCheck.genbankAccession(a.gcfIdentifier());
+                String last = accession == null ? null : EnsemblDatabase.lastRelease(accession);
+                if (last != null) {
+                    lastLoaded.put(a.name(), last);
                 }
-            });
+            }
         } finally {
             session.getTransaction().rollback();
         }
@@ -218,7 +219,7 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
                 complete = false;
                 continue;
             }
-            EnsemblDatabase.Assembly assembly = tracked.stream().filter(a -> a.name().equals(c.assembly())).findFirst().orElseThrow();
+            EnsemblDatabase.AssemblyInfo assembly = tracked.stream().filter(a -> a.name().equals(c.assembly())).findFirst().orElseThrow();
             try {
                 // steps 1 and 2: files
                 Path xrefFile = fetch(c, assembly, "xref.tsv.gz", c.release().xrefPath());
@@ -252,8 +253,7 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
                 final NcbiEnsemblEvidence theEvidence = evidence;
                 session.beginTransaction();
                 try {
-                    session.doWork(conn -> process(conn, assembly, pubs[0], run, c, xref, fasta, theEvidence, theMapping,
-                            xrefFile, cdnaFile, unmappedBiotypes));
+                    process(assembly, pubs[0], run, c, xref, fasta, theEvidence, theMapping, xrefFile, cdnaFile, unmappedBiotypes);
                     if (dryRun || run.status.equals("ABORTED_CAP")) {
                         session.getTransaction().rollback();
                     } else {
@@ -289,10 +289,10 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
     }
 
     /** Steps 3 to 8 for one assembly, inside the caller's transaction. */
-    private void process(Connection conn, EnsemblDatabase.Assembly assembly, EnsemblDatabase.Publications pubs, AssemblyRun run,
+    private void process(EnsemblDatabase.AssemblyInfo assembly, EnsemblDatabase.Publications pubs, AssemblyRun run,
                          AssemblyCheck check, EnsemblXrefFile xref, EnsemblTranscriptFastaFile fasta, NcbiEnsemblEvidence evidence,
-                         Z11Z12Mapping mapping, Path xrefFile, Path cdnaFile, Map<String, Integer> unmappedBiotypes) throws java.sql.SQLException {
-        EnsemblGeneMatcher.Input input = EnsemblDatabase.matcherInput(conn, assembly, pubs, fasta.geneBiotypes(), xref, evidence, mapping);
+                         Z11Z12Mapping mapping, Path xrefFile, Path cdnaFile, Map<String, Integer> unmappedBiotypes) {
+        EnsemblGeneMatcher.Input input = EnsemblDatabase.matcherInput(assembly, pubs, fasta.geneBiotypes(), xref, evidence, mapping);
         Result result = EnsemblGeneMatcher.match(input);
         run.input = input;
         run.result = result;
@@ -306,7 +306,7 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
                     result.removals().size(), result.removalPercent(), result.ownedLinks(), maxRemovals);
             return;
         }
-        run.counts = EnsemblGeneLoader.apply(conn, assembly, pubs, result);
+        run.counts = EnsemblGeneLoader.apply(assembly, pubs, result);
 
         // step 6: transcripts of the genes that carry an ENSDARG, held where the matcher rejected the gene
         Map<String, Set<String>> loaded = new TreeMap<>();
@@ -325,16 +325,12 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
             types.put(k, g.type());
             symbols.put(k, g.symbol());
         });
-        try {
-            EnsemblTranscriptLoader.load(conn, assembly, pubs.attribution(), fasta, loaded, held, types, symbols, biotypeOverrides,
-                    run.rows, run.transcriptCounts, unmappedBiotypes);
-            run.geneResultRows = EnsemblResultWriter.write(conn, assembly, input, result, xref);
-            if (!dryRun) {
-                record(conn, assembly, check, xrefFile, run.assembly + " xref", check.release().xrefPath());
-                record(conn, assembly, check, cdnaFile, run.assembly + ", " + fasta.entries().size() + " transcripts", check.release().cdnaPath());
-            }
-        } catch (java.sql.SQLException e) {
-            throw new RuntimeException(e);
+        EnsemblTranscriptLoader.load(assembly, pubs.attribution(), fasta, loaded, held, types, symbols, biotypeOverrides,
+                run.rows, run.transcriptCounts, unmappedBiotypes);
+        run.geneResultRows = EnsemblResultWriter.write(assembly, input, result, xref);
+        if (!dryRun) {
+            record(assembly, check, xrefFile, run.assembly + " xref", check.release().xrefPath());
+            record(assembly, check, cdnaFile, run.assembly + ", " + fasta.entries().size() + " transcripts", check.release().cdnaPath());
         }
     }
 
@@ -436,7 +432,7 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
     }
 
     /** The file in the download directory, fetched and md5-checked against the release folder's md5sum.txt if it is not already there. */
-    private Path fetch(AssemblyCheck c, EnsemblDatabase.Assembly assembly, String name, String relativePath) throws IOException {
+    private Path fetch(AssemblyCheck c, EnsemblDatabase.AssemblyInfo assembly, String name, String relativePath) throws IOException {
         Path local = downloadDir.resolve(assembly.code() + "." + name);
         String expected = expectedMd5(c.release(), name);
         if (Files.isRegularFile(local) && md5(local).equals(expected)) {
@@ -536,33 +532,32 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
     }
 
     /** Step 8: logs the file against the load's load_file, so the release counts as processed once this transaction commits. */
-    private void record(Connection c, EnsemblDatabase.Assembly assembly, AssemblyCheck check, Path file, String notes, String relativePath) throws java.sql.SQLException {
+    private void record(EnsemblDatabase.AssemblyInfo assembly, AssemblyCheck check, Path file, String notes, String relativePath) {
+        Session session = HibernateUtil.currentSession();
         String source = base(relativePath);
-        try (var ins = c.prepareStatement("""
-                insert into load_file (lf_ld_id, lf_source)
-                select ld_id, ? from load where ld_name = ?
-                on conflict (lf_ld_id, lf_source) do nothing""")) {
-            ins.setString(1, source);
-            ins.setString(2, EnsemblDatabase.LOAD_NAME);
-            ins.executeUpdate();
+        Load load = session.createQuery("from Load where name = :name", Load.class).setParameter("name", EnsemblDatabase.LOAD_NAME).uniqueResult();
+        LoadFile loadFile = session.createQuery("from LoadFile where load = :load and source = :source", LoadFile.class)
+                .setParameter("load", load).setParameter("source", source).uniqueResult();
+        if (loadFile == null) {
+            loadFile = new LoadFile();
+            loadFile.setLoad(load);
+            loadFile.setSource(source);
+            session.persist(loadFile);
         }
-        try (var ins = c.prepareStatement("""
-                insert into load_file_log (lfl_load_name, lfl_filename, lfl_source, lfl_date, lfl_size, lfl_md5, lfl_path,
-                                           lfl_download_date, lfl_release_number, lfl_notes, lfl_processed_date, lfl_lf_id)
-                select ?, ?, ?, current_date, ?, ?, ?, now(), ?, ?, now(), lf_id
-                  from load_file join load on lf_ld_id = ld_id where ld_name = ? and lf_source = ?""")) {
-            ins.setString(1, EnsemblDatabase.LOAD_NAME);
-            ins.setString(2, file.getFileName().toString());
-            ins.setString(3, source);
-            ins.setLong(4, file.toFile().length());
-            ins.setString(5, md5Quiet(file));
-            ins.setString(6, file.toAbsolutePath().toString());
-            ins.setString(7, check.release().release());
-            ins.setString(8, notes + (dryRun ? "" : ", processed"));
-            ins.setString(9, EnsemblDatabase.LOAD_NAME);
-            ins.setString(10, source);
-            ins.executeUpdate();
-        }
+        LoadFileLog log = new LoadFileLog();
+        log.setLoadName(EnsemblDatabase.LOAD_NAME);
+        log.setFilename(file.getFileName().toString());
+        log.setSource(source);
+        log.setDate(new java.util.Date());
+        log.setSize(file.toFile().length());
+        log.setMd5(md5Quiet(file));
+        log.setPath(file.toAbsolutePath().toString());
+        log.setDownloadDate(new java.util.Date());
+        log.setReleaseNumber(check.release().release());
+        log.setNotes(notes + (dryRun ? "" : ", processed"));
+        log.setProcessedDate(new java.util.Date());
+        log.setLoadFile(loadFile);
+        session.persist(log);
     }
 
     private static String md5Quiet(Path f) {

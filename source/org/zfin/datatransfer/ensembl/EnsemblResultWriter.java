@@ -2,6 +2,9 @@ package org.zfin.datatransfer.ensembl;
 
 import org.zfin.datatransfer.ensembl.EnsemblGeneMatcher.*;
 
+import org.hibernate.Session;
+import org.zfin.framework.HibernateUtil;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -22,15 +25,29 @@ final class EnsemblResultWriter {
     private EnsemblResultWriter() {
     }
 
-    static int write(Connection c, EnsemblDatabase.Assembly assembly, EnsemblGeneMatcher.Input input, Result result,
-                     EnsemblXrefFile xref) throws SQLException {
-        try (PreparedStatement del = c.prepareStatement("delete from ensembl_load_gene_result where elgr_assembly = ?")) {
-            del.setString(1, assembly.code());
-            del.executeUpdate();
-        }
+    static int write(EnsemblDatabase.AssemblyInfo assembly, EnsemblGeneMatcher.Input input, Result result,
+                     EnsemblXrefFile xref) {
+        Session session = HibernateUtil.currentSession();
+        session.createMutationQuery("delete from EnsemblLoadGeneResult where assembly = :assembly")
+                .setParameter("assembly", assembly.code())
+                .executeUpdate();
         Map<String, Set<String>> ncbiIds = new TreeMap<>();
         EnsemblGeneMatcher.Resolver ids = new EnsemblGeneMatcher.Resolver(input);
         input.zfinNcbiIds().forEach((g, v) -> ncbiIds.computeIfAbsent(ids.resolve(g), k -> new TreeSet<>()).addAll(v));
+        // a JDBC batch, not entities: the key is an identity column, which Hibernate cannot batch (see EnsemblLoadGeneResult)
+        int[] rows = {0};
+        session.doWork(c -> {
+            try {
+                rows[0] = insert(c, assembly, input, result, xref, ids, ncbiIds);
+            } catch (SQLException e) {
+                throw new RuntimeException(e);
+            }
+        });
+        return rows[0];
+    }
+
+    private static int insert(Connection c, EnsemblDatabase.AssemblyInfo assembly, EnsemblGeneMatcher.Input input, Result result,
+                              EnsemblXrefFile xref, EnsemblGeneMatcher.Resolver ids, Map<String, Set<String>> ncbiIds) throws SQLException {
         int rows = 0;
         Set<String> seenEnsdargs = new HashSet<>();
         try (PreparedStatement ins = c.prepareStatement("""
@@ -86,7 +103,7 @@ final class EnsemblResultWriter {
         return rows;
     }
 
-    private static void row(PreparedStatement ins, EnsemblDatabase.Assembly a, String ensdarg, String zdb, String outcome,
+    private static void row(PreparedStatement ins, EnsemblDatabase.AssemblyInfo a, String ensdarg, String zdb, String outcome,
                             String detail, String source, String sorting, String ncbi, String xrefState, String xrefIds,
                             String uniprotState, String strict, String accessions, String uniprotIds, boolean agrees,
                             String biotype, String zfinType, boolean b55) throws SQLException {

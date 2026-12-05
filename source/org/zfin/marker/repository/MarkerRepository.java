@@ -630,4 +630,9 @@ public interface MarkerRepository {
     /** The names of the markers whose name starts with {@code prefix}. */
     Set<String> getMarkerNamesStartingWith(String prefix);
 
+    /**
+     * One {ZDB ID, abbreviation, marker type name} per marker of the GENEDOM type group (genes, pseudogenes, RNA genes,
+     * ...). No entities loaded.
+     */
+    List<String[]> getGeneDomainMarkerRows();
 }
