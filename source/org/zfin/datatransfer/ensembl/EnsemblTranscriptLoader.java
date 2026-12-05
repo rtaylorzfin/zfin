@@ -100,6 +100,7 @@ final class EnsemblTranscriptLoader {
         Map<String, String> typeNameByTranscript = getMarkerRepository().getTranscriptTypeNamesByTranscriptId();
         Map<String, String> onAssembly = getMarkerRepository().getTranscriptIdsByEnsdartOnAssembly(transcriptDatabase, assembly.id());
         Set<String> takenNames = getMarkerRepository().getMarkerNamesStartingWith("ensdart");
+        Map<String, Set<String>> genesOfTranscript = getMarkerRepository().getGeneIdsByTranscriptId();
 
         // New transcripts are persisted as entities and flushed in chunks; the session is cleared after each chunk, so what the
         // loop shares between rows is fetched again by id (a reference from before the clear is detached).
@@ -197,6 +198,13 @@ final class EnsemblTranscriptLoader {
             count(counts, outcome);
             if (!outcome.equals("TRANSCRIPT_ALREADY_LOADED")) {
                 report.add(new EnsemblReportRow(asm, "transcript", outcome, gene, symbols.getOrDefault(gene, ""), e.ensdarg(), e.ensdart(), transcript));
+            }
+            // an existing transcript keeps the gene it was created under, even if its ENSDARG now belongs to another gene
+            Set<String> producedBy = created ? Set.of() : genesOfTranscript.getOrDefault(transcript, Set.of());
+            if (!producedBy.isEmpty() && !producedBy.contains(gene)) {
+                count(counts, "TRANSCRIPT_ON_OTHER_GENE");
+                report.add(new EnsemblReportRow(asm, "transcript", "TRANSCRIPT_ON_OTHER_GENE", gene, symbols.getOrDefault(gene, ""), e.ensdarg(), e.ensdart(),
+                        transcript + " is still the transcript of " + String.join(" ", producedBy) + "; " + e.ensdarg() + " is now on " + gene + " (not changed)"));
             }
             String transcriptType = typeNameByTranscript.getOrDefault(transcript, "");
             TranscriptType.Type type = TranscriptType.Type.getTranscriptType(transcriptType);

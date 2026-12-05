@@ -3753,4 +3753,18 @@ public class HibernateMarkerRepository implements MarkerRepository {
         }
         return rows;
     }
+
+    @Override
+    public Map<String, Set<String>> getGeneIdsByTranscriptId() {
+        Map<String, Set<String>> genes = new HashMap<>();
+        for (Object[] row : currentSession().createQuery("""
+                        select r.secondMarker.zdbID, r.firstMarker.zdbID from MarkerRelationship r
+                         where r.type = :type
+                        """, Object[].class)
+                .setParameter("type", MarkerRelationship.Type.GENE_PRODUCES_TRANSCRIPT)
+                .list()) {
+            genes.computeIfAbsent((String) row[0], k -> new TreeSet<>()).add((String) row[1]);
+        }
+        return genes;
+    }
 }

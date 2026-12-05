@@ -635,4 +635,10 @@ public interface MarkerRepository {
      * ...). No entities loaded.
      */
     List<String[]> getGeneDomainMarkerRows();
+
+    /**
+     * Transcript ZDB ID to the ZDB IDs of the genes that have a "gene produces transcript" relationship to it, for every
+     * transcript. One row per relationship, no entities loaded.
+     */
+    Map<String, Set<String>> getGeneIdsByTranscriptId();
 }

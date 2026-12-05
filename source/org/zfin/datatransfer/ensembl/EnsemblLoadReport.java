@@ -278,12 +278,13 @@ final class EnsemblLoadReport {
             case "XREF_CONFLICT" -> "Not loaded: Ensembl's own xref names a different ZFIN gene. An existing owned link is removed.";
             case "UNIPROT_CONFLICT" -> "Not loaded: Ensembl's UniProt accessions belong to other ZFIN genes, not the candidate. An existing owned link is removed.";
             case "TYPE_MISMATCH", "UNMAPPED_GENE_BIOTYPE" -> "Not loaded: the Ensembl gene biotype does not fit the ZFIN gene type (type table under curator review).";
-            case "BLOCKED_BY_MANUAL_LINK" -> "Not loaded: a manual link for the same gene or ENSDARG wins.";
+            case "BLOCKED_BY_MANUAL_LINK" -> "Not loaded: a manual link for the same gene or ENSDARG wins. An existing owned link is removed.";
             case "NCBI_BUILD55_ONLY" -> "The evidence for this pair is in NCBI build 55 only (frozen GRCz12tu evidence); NCBI dropped it by build 56.";
             case "Z11_BRIDGE_CONFLICT" -> "A z11 to z12 mapping row flagged as conflicting for a gene with no NCBI Gene ID: not evidence.";
             case "LOAD_ATTRIBUTION_REMOVED" -> "The link also has a manual attribution, so it stays; only the load's attribution was removed.";
             case "TYPE_NOTICE" -> "Transcript loaded; its type differs from its gene's type.";
             case "TYPE_WARNING" -> "Transcript loaded; its type is unusual for its gene's type. Check it.";
+            case "TRANSCRIPT_ON_OTHER_GENE" -> "Existing transcript whose gene-produces-transcript relationship is to another gene than the one that now has its ENSDARG. Nothing was changed; the curators decide.";
             case "GENE_NOT_LOADED" -> "Transcript held: the matcher did not match its ENSDARG to a gene.";
             default -> outcome.startsWith("REMOVED_") ? "Owned link removed: " + outcome.substring(8).toLowerCase().replace('_', ' ') + "." : "";
         };
