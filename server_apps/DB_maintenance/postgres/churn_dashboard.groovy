@@ -288,6 +288,8 @@ th{text-align:left;font-weight:600;color:var(--muted)}
 .bar .raw{background:var(--raw)}.bar .real{background:var(--accent);margin-top:2px}
 .heat td.c{width:22px;min-width:22px;height:22px;padding:0;border:1px solid var(--bg);text-align:center;font-size:11px}
 .heat th.d{writing-mode:vertical-rl;transform:rotate(180deg);font-weight:400;font-size:11px;padding:4px 2px}
+.heat th button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-decoration:underline dotted}
+.heat th[aria-sort] button{color:var(--fg);text-decoration:none}
 .heat th.t{white-space:nowrap;font-weight:500;color:var(--fg);position:sticky;left:0;background:var(--bg)}
 .b0{background:var(--h0)}.b1{background:var(--h1)}.b2{background:var(--h2)}.b3{background:var(--h3)}
 .b4{background:var(--h4);color:#fff}.b5{background:var(--h5);color:#fff}
@@ -328,13 +330,17 @@ Set<String> flagged = anomalies.collect { "${it.table}\u0000${it.day}".toString(
 Map<String, Map> stats = [:]
 window.each { w -> w[1].each { String t, Map c ->
     if (IGNORE.matcher(t).find()) return
-    Map s = stats.computeIfAbsent(t) { [days: 0, changed: 0, real: 0L, last: null, removed: null] }
+    Map s = stats.computeIfAbsent(t) { [days: 0, changed: 0, real: 0L, raw: 0L, last: null, removed: null] }
     s.days++
     if (c.status == 'removed') s.removed = w[0]
     s.real += c.real as long
+    s.raw += c.raw as long
     if ((c.real as long) > 0) { s.changed++; s.last = w[0] }
 } }
-stats.values().each { it.perDay = it.days ? (it.real as long) / (double) it.days : 0d }
+stats.values().each {
+    it.perDay = it.days ? (it.real as long) / (double) it.days : 0d
+    it.rawPerDay = it.days ? (it.raw as long) / (double) it.days : 0d
+}
 // Heatmap order: tables flagged today first, then real churn per day (highest first), then name.
 Set<String> anomalyTables = anomalies.collect { it.table as String } as Set
 List<String> tableOrder = (stats.keySet() as List<String>).sort(false) { a, b ->
@@ -436,21 +442,26 @@ if (!TO && us.exists())
 Set<Integer> gaps = gapBefore(days)
 out << ('<div class="scroll"><table class="heat"><thead><tr><th scope="col" class="t">Table</th>' +
         '<th scope="col" class="num">Starting rows</th><th scope="col" class="num">Rows now</th>' +
-        '<th scope="col" class="num">Real churn / day</th><th scope="col" class="num">Days changed</th>' +
+        '<th scope="col" class="num" aria-sort="descending"><button type="button" data-sort="o">Real churn / day</button></th>' +
+        '<th scope="col" class="num"><button type="button" data-sort="raw">Raw churn / day</button></th>' +
+        '<th scope="col" class="num">Days changed</th>' +
         '<th scope="col">Last changed</th><th scope="col">Table size over time</th>')
 days.eachWithIndex { String d, int i -> out << ('<th scope="col" class="d' + (i in gaps ? ' gap' : '') + '">' + e(shortDay(d)) + '</th>') }
 out << '</tr></thead><tbody>'
-for (String t in tableOrder) {
+tableOrder.eachWithIndex { String t, int idx ->
     Map s = stats[t]
     Long rowsStart = firstCounts[t], rowsNow = lastCounts[t]
     String since = identical[t]
     String lastCell = s.last ? e(s.last) : ('<span class=muted>no change' + (since ? '; identical since ' + since : '') + '</span>')
     StringBuilder row = new StringBuilder()
-    row << (s.removed ? '<tr><th scope="row" class="t gone" title="' + e('removed ' + s.removed + (rowsNow != null ? ', re-created later' : '')) + '">'
-                      : '<tr><th scope="row" class="t">') << e(t) << '</th>' <<
+    long rawPerDay = Math.rint(s.rawPerDay as double) as long
+    row << '<tr data-o="' << idx << '" data-raw="' << rawPerDay << '">' <<
+           (s.removed ? '<th scope="row" class="t gone" title="' + e('removed ' + s.removed + (rowsNow != null ? ', re-created later' : '')) + '">'
+                      : '<th scope="row" class="t">') << e(t) << '</th>' <<
            '<td class="num">' << (rowsStart != null ? fmt(rowsStart) : '') << '</td>' <<
            '<td class="num">' << (rowsNow != null ? fmt(rowsNow) : '') << '</td>' <<
            '<td class="num">' << fmt(Math.rint(s.perDay as double) as long) << '</td>' <<
+           '<td class="num">' << fmt(rawPerDay) << '</td>' <<
            '<td class="num">' << s.changed << ' of ' << s.days << '</td>' <<
            '<td class="nowrap">' << lastCell << '</td>' <<
            '<td>' << sparkline(snapDays.collect { counts[it][t] }) << '</td>'
@@ -472,10 +483,28 @@ for (String t in tableOrder) {
     out << row.toString()
 }
 out << '</tbody></table></div>'
-out << ('<p class="muted">Tables flagged today first, then by real churn per day, highest first. ' +
+// Click "Raw churn / day" to rank by raw churn; "Real churn / day" restores the default order.
+out << '''<script>
+document.querySelectorAll('.heat th button[data-sort]').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    var key = btn.dataset.sort, table = btn.closest('table'), body = table.tBodies[0];
+    var rows = Array.prototype.slice.call(body.rows);
+    rows.sort(key === 'o' ? function (a, b) { return a.dataset.o - b.dataset.o; }
+                          : function (a, b) { return b.dataset[key] - a.dataset[key] || a.dataset.o - b.dataset.o; });
+    var frag = document.createDocumentFragment();
+    rows.forEach(function (r) { frag.appendChild(r); });
+    body.appendChild(frag);
+    table.querySelectorAll('th[aria-sort]').forEach(function (th) { th.removeAttribute('aria-sort'); });
+    btn.parentNode.setAttribute('aria-sort', 'descending');
+  });
+});
+</script>'''
+out << ('<p class="muted">Tables flagged today first, then by real churn per day, highest first ' +
+        '(click "Raw churn / day" to rank by raw churn instead; "Real churn / day" restores this order). ' +
         '"Starting rows" and "Rows now" are the row counts at the first and last snapshot of the period (' +
         (snapDays ? e(snapDays[0]) : '') + ' and ' + (snapDays ? e(snapDays[-1]) : '') + '; blank: the table did not exist then). ' +
-        '"Real churn / day" is the average real churn per reported day; "Days changed" counts reported days with any real ' +
+        '"Real churn / day" is the average real churn per reported day, and "Raw churn / day" the same for raw churn ' +
+        '(every column, including ids and timestamps); "Days changed" counts reported days with any real ' +
         'change (raw where real is n/a). For a table with no change in the period, "identical since" is the first snapshot ' +
         'from which the whole table (every column) stayed the same; &ge; means since the first snapshot on disk. ' +
         '"Table size over time" is the row count at each of the ' + snapDays.size() + ' snapshots, not churn.</p>')
