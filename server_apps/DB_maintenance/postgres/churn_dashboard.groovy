@@ -48,6 +48,7 @@ String TO = env.TO ?: (env.AS_OF ?: '')
 String FROM = env.FROM ?: ''
 int GRID_MAX_CELLS = 40000   // above this the row-count grid is CSV-only (too large for the page)
 String GRID_CSV = 'row_counts.csv'
+String STATS_CSV = 'table_stats.csv'
 Pattern DAY = ~/^20\d\d\.\d\d\.\d\d\.\d+$/
 
 // ---- small helpers -----------------------------------------------------------
@@ -330,11 +331,12 @@ Set<String> flagged = anomalies.collect { "${it.table}\u0000${it.day}".toString(
 Map<String, Map> stats = [:]
 window.each { w -> w[1].each { String t, Map c ->
     if (IGNORE.matcher(t).find()) return
-    Map s = stats.computeIfAbsent(t) { [days: 0, changed: 0, real: 0L, raw: 0L, last: null, removed: null] }
+    Map s = stats.computeIfAbsent(t) { [days: 0, changed: 0, real: 0L, raw: 0L, rawOnly: 0, last: null, removed: null] }
     s.days++
     if (c.status == 'removed') s.removed = w[0]
     s.real += c.real as long
     s.raw += c.raw as long
+    if (!c.real_known) s.rawOnly++
     if ((c.real as long) > 0) { s.changed++; s.last = w[0] }
 } }
 stats.values().each {
@@ -507,7 +509,8 @@ out << ('<p class="muted">Tables flagged today first, then by real churn per day
         '(every column, including ids and timestamps); "Days changed" counts reported days with any real ' +
         'change (raw where real is n/a). For a table with no change in the period, "identical since" is the first snapshot ' +
         'from which the whole table (every column) stayed the same; &ge; means since the first snapshot on disk. ' +
-        '"Table size over time" is the row count at each of the ' + snapDays.size() + ' snapshots, not churn.</p>')
+        '"Table size over time" is the row count at each of the ' + snapDays.size() + ' snapshots, not churn. ' +
+        'These per-table numbers: <a href="' + STATS_CSV + '" download>Download CSV</a>.</p>')
 
 // Row counts: tables down, snapshot dates across. Always downloadable as CSV; shown on
 // the page too when it is small enough. The page's period starts at the snapshot before
@@ -541,6 +544,22 @@ if (cells <= GRID_MAX_CELLS) {
 }
 out << '</main></body></html>'
 new File(outDir, 'index.html').setText(out.join('\n'), 'UTF-8')
+
+// ---- table_stats.csv: the heatmap's per-table numbers for the page's period ------------
+
+new File(outDir, STATS_CSV).withWriter('UTF-8') { wr ->
+    wr << ['table', 'period_start', 'period_end', 'starting_rows', 'rows_now', 'reported_days', 'days_changed',
+           'real_churn', 'raw_churn', 'real_churn_per_day', 'raw_churn_per_day', 'raw_only_days',
+           'last_changed', 'identical_since', 'removed'].join(',') << '\r\n'
+    tableOrder.each { String t ->
+        Map s = stats[t]
+        wr << [t, snapDays ? snapDays[0] : '', snapDays ? snapDays[-1] : '',
+               firstCounts[t], lastCounts[t], s.days, s.changed, s.real, s.raw,
+               fixed(s.perDay as double, 1), fixed(s.rawPerDay as double, 1), s.rawOnly,
+               s.last, s.last ? null : identical[t]?.replace('&ge; ', '>='), s.removed]
+              .collect { csvField(it) }.join(',') << '\r\n'
+    }
+}
 
 // ---- row_counts.csv: full history, whatever the page's period ------------------------
 
