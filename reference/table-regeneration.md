@@ -102,15 +102,15 @@ These tables use the rename-and-recreate concept but with a fixed `_old` suffix.
 
 **Note**: These do not use the `regen_cleanup_renamed_tables()` function. Old tables are dropped at the beginning of the next regen cycle.
 
-### Managed by `pheno_term_regen.sql`
+### Managed by `pheno_term_regen.sql` (incremental apply, ZFIN-10368)
 
-Called from `regen.sh`. Uses timestamped `_old_` naming with cleanup support. Wrapped in a `DO $$` block.
+Called from `regen.sh` and `regenPhenotypeMart.sh`. **Not** rename-and-recreate: the live table is never renamed, truncated or recreated. The script builds `pheno_term_fast_search_desired` (dropped at the end), then in one transaction deletes live rows that are not in it and inserts the missing ones, matched on the natural key `(ptfs_psg_id, ptfs_term_zdb_id, ptfs_tag, ptfs_is_direct_annotation)` (unique, `NULLS NOT DISTINCT`, index `pheno_term_fast_search_natkey_uq`, migration `1189/0030`). With `is_direct` in the key there is nothing to UPDATE. `ptfs_pk_id` and `ptfs_phenos_created_date` are assigned only on insert. It prints `ZFIN-10368: ... desired=N deleted=N inserted=N` and a timing line.
 
-| Live Table | Staging Table | Source File |
+| Live Table | Desired Table | Source File |
 |------------|---------------|-------------|
-| `pheno_term_fast_search` | `pheno_term_fast_search_tmp` | `server_apps/DB_maintenance/pheno/pheno_term_regen.sql` |
+| `pheno_term_fast_search` | `pheno_term_fast_search_desired` | `server_apps/DB_maintenance/pheno/pheno_term_regen.sql` |
 
-**Purpose**: Stores phenotype observation IDs paired with ontology term IDs (both direct annotations and transitive ancestors via `all_term_contains`). Powers phenotype-by-term queries through Hibernate (`PhenotypeTermFastSearch` entity). Has FKs to `phenotype_observation_generated` and `term`.
+**Purpose**: Stores phenotype observation IDs paired with ontology term IDs (direct annotations with `is_direct = true`, and transitive ancestors via `all_term_contains` with `is_direct` NULL). Powers phenotype-by-term queries through Hibernate (`PhenotypeTermFastSearch` entity). Has FKs to `phenotype_observation_generated` (ON DELETE CASCADE) and `term`. Old `pheno_term_fast_search_old_*` tables from the previous approach are still dropped by the cleanup below.
 
 ## Cleanup
 
@@ -164,7 +164,7 @@ Run order:
 5. `regen_expression_term_fast_search()` — expression_term_fast_search
 6. `regen_clean_expression()` — clean_expression_fast_search
 7. `regen_fish_components()` — (not a rename-and-recreate table)
-8. `pheno_term_regen.sql` — pheno_term_fast_search
+8. `pheno_term_regen.sql` — pheno_term_fast_search (incremental apply)
 9. `regenExpressionSearchAnatomy.sql`
 10. `VACUUM ANALYZE`
 
