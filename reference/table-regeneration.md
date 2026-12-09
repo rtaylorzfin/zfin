@@ -95,10 +95,9 @@ These tables use the rename-and-recreate concept but with a fixed `_old` suffix.
 
 | Live Table | Staging Table | Old Name | Regen Function | Source File |
 |------------|---------------|----------|----------------|-------------|
-| `expression_term_fast_search` | `xpatfs_temp` | `xpatfs_old` | `regen_expression_term_fast_search()` | `lib/DB_functions/regen_expression_term_fast_search.sql` |
 | `feature_stats` | `feature_stats_temp` | `feature_stats_old` | `regen_feature_term_fast_search()` | `lib/DB_functions/regen_feature_term_fast_search.sql` |
 
-**Purpose**: `expression_term_fast_search` stores expression results with transitive term ancestry for search indexing. `feature_stats` holds antibody/probe expression annotations for anatomy ontology detail pages.
+**Purpose**: `feature_stats` holds antibody/probe expression annotations for anatomy ontology detail pages.
 
 **Note**: These do not use the `regen_cleanup_renamed_tables()` function. Old tables are dropped at the beginning of the next regen cycle.
 
@@ -111,6 +110,15 @@ Called from `regen.sh` and `regenPhenotypeMart.sh`. **Not** rename-and-recreate:
 | `pheno_term_fast_search` | `pheno_term_fast_search_desired` | `server_apps/DB_maintenance/pheno/pheno_term_regen.sql` |
 
 **Purpose**: Stores phenotype observation IDs paired with ontology term IDs (direct annotations with `is_direct = true`, and transitive ancestors via `all_term_contains` with `is_direct` NULL). Powers phenotype-by-term queries through Hibernate (`PhenotypeTermFastSearch` entity). Has FKs to `phenotype_observation_generated` (ON DELETE CASCADE) and `term`. Old `pheno_term_fast_search_old_*` tables from the previous approach are still dropped by the cleanup below.
+
+### Incremental apply (ZFIN-10368)
+
+These tables are no longer rebuilt-and-swapped. Each regen builds a `*_desired` table (dropped at the end), then in one transaction deletes live rows that are gone, updates changed ones (only if a non-key column can change) and inserts new ones, matched on a natural key with a unique `NULLS NOT DISTINCT` index (migrations `1189/00x0`). Surrogate ids and creation dates are assigned only on insert. Each prints `ZFIN-10368: ... desired=N deleted=N [updated=N] inserted=N`.
+
+| Live Table | Natural key | Regen |
+|------------|-------------|-------|
+| `pheno_term_fast_search` | `(ptfs_psg_id, ptfs_term_zdb_id, ptfs_tag, ptfs_is_direct_annotation)` | `pheno_term_regen.sql` (details below) |
+| `expression_term_fast_search` | `(etfs_xpatres_pk_id, etfs_term_zdb_id)`; `etfs_is_xpatres_term` is updated | `regen_expression_term_fast_search()`; the former `xpatfs_old`/`xpatfs_temp`/`xpatfs_working` copies are gone (dropped by migration 1189/0040) |
 
 ## Cleanup
 
