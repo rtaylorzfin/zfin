@@ -119,6 +119,7 @@ These tables are no longer rebuilt-and-swapped. Each regen builds a `*_desired` 
 |------------|-------------|-------|
 | `pheno_term_fast_search` | `(ptfs_psg_id, ptfs_term_zdb_id, ptfs_tag, ptfs_is_direct_annotation)` | `pheno_term_regen.sql` (details below) |
 | `expression_term_fast_search` | `(etfs_xpatres_pk_id, etfs_term_zdb_id)`; `etfs_is_xpatres_term` is updated | `regen_expression_term_fast_search()`; the former `xpatfs_old`/`xpatfs_temp`/`xpatfs_working` copies are gone (dropped by migration 1189/0040) |
+| `fish_components` | `(fc_fish_zdb_id, fc_genotype_zdb_id, fc_affector_zdb_id, fc_gene_zdb_id, fc_construct_zdb_id)`; `fc_fish_name` is updated | `regen_fish_components()` (migration 1189/0050) |
 | `clean_expression_fast_search` | `(cefs_mrkr_zdb_id, cefs_genox_zdb_id)` (already the primary key; no migration) | `regen_clean_expression()`; the build is unchanged, the swap is replaced by a delete/insert apply from `clean_expression_fast_search_desired` |
 
 ## Cleanup
