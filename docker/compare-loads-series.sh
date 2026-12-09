@@ -42,6 +42,8 @@
 #       --ctr-unloads DIR   container view of that stage dir (CTR_UNLOADS; /opt/zfin/unloads/db)
 #       --min-free-gb N     abort if free space drops below  (MIN_FREE_GB; 8)
 #       --mount-wait-hours N  if the mount drops, wait this long for a remount (MOUNT_WAIT_HOURS; 24)
+#       --copy-timeout-min N  a dump copy still running after N min means a hung
+#                           mount: abort its fuse connection (COPY_TIMEOUT_MIN; 30)
 #   -o, --outrel DIR        output dir relative to repo root (OUTREL; build/db-load-comparison/series)
 #   -h, --help              show this help
 #
@@ -64,6 +66,7 @@ DATES="${DATES:-}"
 FORWARD="${FORWARD:-0}"
 MIN_FREE_GB="${MIN_FREE_GB:-8}"
 MOUNT_WAIT_HOURS="${MOUNT_WAIT_HOURS:-24}"
+COPY_TIMEOUT_MIN="${COPY_TIMEOUT_MIN:-30}"
 OUTREL="${OUTREL:-build/db-load-comparison/series}"
 
 usage() { sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"; }
@@ -80,6 +83,7 @@ while [[ $# -gt 0 ]]; do
         --ctr-unloads)      CTR_UNLOADS="$2"; shift 2;;
         --min-free-gb)      MIN_FREE_GB="$2"; shift 2;;
         --mount-wait-hours) MOUNT_WAIT_HOURS="$2"; shift 2;;
+        --copy-timeout-min) COPY_TIMEOUT_MIN="$2"; shift 2;;
         -o|--outrel)        OUTREL="$2"; shift 2;;
         -h|--help)          usage; exit 0;;
         *) echo "unknown option: $1 (try --help)" >&2; exit 2;;
@@ -126,15 +130,38 @@ trap 'jobs -p | xargs -r kill 2>/dev/null' EXIT INT TERM
 # Run a command in the background (output silenced) while printing an
 # elapsed-time heartbeat every 30s, so long silent steps (copy, load) show they
 # are alive. Returns the command's exit status.
+# Optional watchdog: with HB_LIMIT=<seconds> and HB_ON_LIMIT=<function> set,
+# HB_ON_LIMIT runs once if the command is still going after HB_LIMIT seconds.
 with_heartbeat() {
     local label="$1"; shift
     "$@" >/dev/null 2>&1 &
-    local pid=$! start=$SECONDS
+    local pid=$! start=$SECONDS fired=0
     while kill -0 "$pid" 2>/dev/null; do
         sleep 30
-        kill -0 "$pid" 2>/dev/null && log "    ...$label — $((SECONDS - start))s elapsed"
+        kill -0 "$pid" 2>/dev/null || break
+        log "    ...$label — $((SECONDS - start))s elapsed"
+        if [[ -n "${HB_LIMIT:-}" && $fired == 0 ]] && (( SECONDS - start >= HB_LIMIT )); then
+            fired=1; "$HB_ON_LIMIT" "$pid"
+        fi
     done
     wait "$pid"
+}
+
+# A read from a hung sshfs mount sits in uninterruptible sleep: even SIGKILL
+# can't stop it. Aborting the mount's fuse connection fails the read (and kills
+# the mount), so the copy errors out and the retry loop waits for a remount.
+abort_hung_copy() {
+    local pid="$1" dev conn
+    log "copy still running after $((HB_LIMIT / 60)) min; treating the mount as hung"
+    dev=$(mountpoint -d "$CELL_MOUNT" 2>/dev/null) || { kill "$pid" 2>/dev/null; return 0; }
+    conn="/sys/fs/fuse/connections/${dev#*:}/abort"
+    if [[ -w "$conn" ]]; then
+        log "aborting fuse connection ${dev#*:} for $CELL_MOUNT (remount it to continue)"
+        echo 1 > "$conn"
+    else
+        log "cannot write $conn; kill the copy or abort the mount by hand"
+    fi
+    kill "$pid" 2>/dev/null || true
 }
 
 have_snapshot() { ctr "test -s $OUTREL/snapshots/$1.csv" 2>/dev/null; }
@@ -159,7 +186,8 @@ load_and_snapshot() {
     mkdir -p "$LOCAL_UNLOADS/_sweep/$date"
     local try
     for try in 1 2 3; do                       # a mid-copy mount drop: wait for it, retry
-        with_heartbeat "copying $date" cp -f "$bak" "$LOCAL_UNLOADS/_sweep/$date/$bakname" && break
+        HB_LIMIT=$((COPY_TIMEOUT_MIN * 60)) HB_ON_LIMIT=abort_hung_copy \
+            with_heartbeat "copying $date" cp -f "$bak" "$LOCAL_UNLOADS/_sweep/$date/$bakname" && break
         [[ $try == 3 ]] && die "copy failed for $date"
         log "[$date] copy failed (try $try); checking the mount and retrying"
         check_mount
