@@ -95,7 +95,8 @@ public class EnsemblGeneMatcherTest {
         Result r = new Fixture().gene("ZDB-GENE-1", "GENE").gene("ZDB-GENE-2", "GENE")
                 .ncbiPair("ZDB-GENE-1", "1", "ENSDARG1").uniprot("ENSDARG1", "P1", "ZDB-GENE-2").run();
         assertEquals(State.NONE, pair(r, "ZDB-GENE-1", "ENSDARG1").uniprot());
-        assertEquals("the previous definition is still counted", State.CONFLICT, pair(r, "ZDB-GENE-1", "ENSDARG1").uniprotPrevious());
+        assertEquals("case 5: the original definition would block it", State.CONFLICT,
+                pair(r, "ZDB-GENE-1", "ENSDARG1").uniprotByDefinition().get(UniprotConflictRule.Definition.ORIGINAL));
         assertEquals(PairOutcome.LOADED_NEW, pair(r, "ZDB-GENE-1", "ENSDARG1").outcome());
     }
 
@@ -230,11 +231,13 @@ public class EnsemblGeneMatcherTest {
     }
 
     @Test
-    public void uniprotAgreeingWithOneOfSeveralGenesIsNotAConflict() {
-        // two ZFIN genes carry the accession Ensembl lists; the candidate is one of them
+    public void uniprotSharedAccessionIsAConflictUnderMiddle() {
+        // wiki case 4: two ZFIN genes carry the accession Ensembl lists; the candidate is one of them (NARROW and ORIGINAL would load it)
         Fixture f = new Fixture().gene("ZDB-GENE-1", "GENE").gene("ZDB-GENE-2", "GENE")
                 .ncbiPair("ZDB-GENE-1", "1", "ENSDARG1").uniprot("ENSDARG1", "P1", "ZDB-GENE-1", "ZDB-GENE-2");
-        assertEquals(PairOutcome.LOADED_NEW, pair(f.run(), "ZDB-GENE-1", "ENSDARG1").outcome());
+        PairResult p = pair(f.run(), "ZDB-GENE-1", "ENSDARG1");
+        assertEquals(PairOutcome.UNIPROT_CONFLICT, p.outcome());
+        assertEquals(State.AGREE, p.uniprotByDefinition().get(UniprotConflictRule.Definition.NARROW));
     }
 
     @Test

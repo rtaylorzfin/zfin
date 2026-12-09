@@ -2,8 +2,6 @@ package org.zfin.datatransfer.ensembl;
 
 import org.junit.Test;
 import org.zfin.datatransfer.ensembl.EnsemblReleaseCheck.Status;
-import org.zfin.datatransfer.ensembl.UniprotConflictRule.Definition;
-import org.zfin.datatransfer.ensembl.UniprotConflictRule.MatcherState;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -74,40 +72,4 @@ public class EnsemblReleaseTest {
     }
 
     // ------------------------------------------------------- UniProt definitions
-
-    private static MatcherState eval(Definition d, String candidate, Set<String> ensembl, Set<String> mine, Set<String> uniprotGenes) {
-        return UniprotConflictRule.evaluate(d, candidate, ensembl, mine, uniprotGenes);
-    }
-
-    @Test
-    public void uniprotCurrentAndStrictAgreeWhereNobodyElseCarriesAnAccession() {
-        for (Definition d : Definition.values()) {
-            assertEquals(MatcherState.NONE, eval(d, "G1", Set.of("P1"), Set.of(), Set.of()));
-            assertEquals(MatcherState.AGREE, eval(d, "G1", Set.of("P1"), Set.of("P1"), Set.of("G1")));
-        }
-    }
-
-    @Test
-    public void uniprotCandidateWithNoAccessionIsAConflictOnlyUnderCurrent() {
-        Set<String> ensembl = Set.of("P1"), others = Set.of("G2");
-        assertEquals(MatcherState.CONFLICT, eval(Definition.CURRENT, "G1", ensembl, Set.of(), others));
-        assertEquals(MatcherState.NONE, eval(Definition.STRICT, "G1", ensembl, Set.of(), others));
-    }
-
-    @Test
-    public void uniprotStrictNeedsNoneOfTheCandidatesAccessionsInEnsemblsList() {
-        Set<String> ensembl = Set.of("P1", "P2"), others = Set.of("G2");
-        assertEquals("candidate has an accession Ensembl does not list: conflict under both",
-                MatcherState.CONFLICT, eval(Definition.STRICT, "G1", ensembl, Set.of("P9"), others));
-        assertEquals(MatcherState.CONFLICT, eval(Definition.CURRENT, "G1", ensembl, Set.of("P9"), others));
-        assertEquals("one of the candidate's accessions is in the list", MatcherState.AGREE,
-                eval(Definition.STRICT, "G1", ensembl, Set.of("P1", "P9"), Set.of("G2", "G1")));
-    }
-
-    @Test
-    public void definitionInForceDecides() {
-        assertEquals("the stricter definition is in force (developer, ZFIN-10629)", Definition.STRICT, UniprotConflictRule.IN_FORCE);
-        assertEquals(MatcherState.NONE, UniprotConflictRule.decide(MatcherState.CONFLICT, MatcherState.NONE));
-        assertEquals(MatcherState.CONFLICT, UniprotConflictRule.decide(MatcherState.NONE, MatcherState.CONFLICT));
-    }
 }

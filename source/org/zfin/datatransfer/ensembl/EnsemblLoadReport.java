@@ -59,7 +59,7 @@ final class EnsemblLoadReport {
         for (PairResult p : r.pairs()) {
             String evidence = (p.source() == Source.Z11_BRIDGE ? "z11 bridge" : "NCBI GeneID " + String.join("|", ncbi.getOrDefault(p.zdbId(), Set.of())))
                     + "; xref " + p.xref() + labelled(p.xrefGenes(), sym) + "; UniProt " + p.uniprot() + labelled(p.uniprotGenes(), sym)
-                    + " (previous definition: " + p.uniprotPrevious() + "); Ensembl biotype " + in.geneBiotypes().get(p.ensdarg())
+                    + " (by definition: " + p.uniprotByDefinition() + "); Ensembl biotype " + in.geneBiotypes().get(p.ensdarg())
                     + ", ZFIN type " + in.zfinGenes().get(p.zdbId()).type() + "; " + p.sorting();
             String detail = switch (p.outcome()) {
                 case XREF_CONFLICT -> evidence + "; informational: UniProt agrees with NCBI and not the xref = " + p.uniprotAgreesWithNcbiNotXref();
@@ -133,13 +133,18 @@ final class EnsemblLoadReport {
             Result r = run.result;
             Map<String, Integer> out = new TreeMap<>();
             Map<Sorting, Integer> sorting = new EnumMap<>(Sorting.class);
-            int uniprotNow = 0, uniprotPrevious = 0, tie = 0, b55 = 0, b55Loaded = 0;
+            java.util.Map<UniprotConflictRule.Definition, Integer> uniprotOthers = new java.util.EnumMap<>(UniprotConflictRule.Definition.class);
+            int uniprotNow = 0, tie = 0, b55 = 0, b55Loaded = 0;
             for (PairResult p : r.pairs()) {
                 out.merge(p.outcome().name(), 1, Integer::sum);
                 sorting.merge(p.sorting(), 1, Integer::sum);
                 if (p.sorting() == Sorting.ONE_TO_ONE) {
                     uniprotNow += p.uniprot() == State.CONFLICT ? 1 : 0;
-                    uniprotPrevious += p.uniprotPrevious() == State.CONFLICT ? 1 : 0;
+                    p.uniprotByDefinition().forEach((d, st) -> {
+                        if (d != UniprotConflictRule.IN_FORCE) {
+                            uniprotOthers.merge(d, st == State.CONFLICT ? 1 : 0, Integer::sum);
+                        }
+                    });
                 }
                 tie += p.uniprotAgreesWithNcbiNotXref() ? 1 : 0;
                 if (p.build55Only()) {
@@ -152,7 +157,12 @@ final class EnsemblLoadReport {
             s.append("  Candidate pairs ").append(r.pairs().size()).append(": ").append(sorting).append('\n');
             s.append("  Pair outcomes: ").append(out).append('\n');
             s.append("  UniProt conflict (blocks, definition ").append(UniprotConflictRule.IN_FORCE).append("): ").append(uniprotNow)
-                    .append(" of the 1:1 pairs (the previous, wider definition CURRENT would have been ").append(uniprotPrevious).append(", for the record)\n");
+                    .append(" of the 1:1 pairs\n");
+            for (UniprotConflictRule.Definition d : UniprotConflictRule.Definition.values()) {
+                if (d != UniprotConflictRule.IN_FORCE) {
+                    s.append("    for the record, definition ").append(d).append(" would block ").append(uniprotOthers.getOrDefault(d, 0)).append('\n');
+                }
+            }
             s.append("  Informational, xref conflicts where UniProt agrees with NCBI and not the xref: ").append(tie).append('\n');
             if (b55 > 0 || run.assembly.equals("z12tu")) {
                 s.append("  NCBI_BUILD55_ONLY: ").append(b55).append(" candidate pairs rest on build 55 only; ").append(b55Loaded)

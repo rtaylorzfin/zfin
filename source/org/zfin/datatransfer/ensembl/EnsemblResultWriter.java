@@ -61,7 +61,7 @@ final class EnsemblResultWriter {
                 String detail = p.blockedBy() == null ? "" : "manual link: " + p.blockedBy();
                 row(ins, assembly, p.ensdarg(), p.zdbId(), p.outcome().name(), detail, p.source().name(), p.sorting().name(),
                         String.join("|", ncbiIds.getOrDefault(p.zdbId(), Set.of())), p.xref().name(), String.join("|", p.xrefGenes()),
-                        p.uniprot().name(), p.uniprotPrevious().name(),
+                        p.uniprot().name(), p.uniprotByDefinition().toString(),
                         String.join("|", input.xrefUniprot().getOrDefault(p.ensdarg(), Set.of())), String.join("|", p.uniprotGenes()),
                         p.uniprotAgreesWithNcbiNotXref(), input.geneBiotypes().get(p.ensdarg()),
                         input.zfinGenes().get(p.zdbId()) == null ? null : input.zfinGenes().get(p.zdbId()).type(), p.build55Only());
