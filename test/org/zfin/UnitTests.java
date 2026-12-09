@@ -16,6 +16,7 @@ import org.zfin.datatransfer.ensembl.EnsemblGeneMatcherTest;
 import org.zfin.datatransfer.ensembl.EnsemblInputFilesTest;
 import org.zfin.datatransfer.ensembl.EnsemblReleaseTest;
 import org.zfin.datatransfer.ensembl.UniprotConflictRuleTest;
+import org.zfin.datatransfer.ensembl.EnsemblTranscriptLoaderTest;
 import org.zfin.datatransfer.ensembl.EnsemblTypeRulesTest;
 import org.zfin.datatransfer.go.GafErrorSummaryTest;
 import org.zfin.datatransfer.go.GafJobEntryFormattersTest;
@@ -132,6 +133,7 @@ import org.zfin.util.*;
         EnsemblInputFilesTest.class,
         EnsemblReleaseTest.class,
         UniprotConflictRuleTest.class,
+        EnsemblTranscriptLoaderTest.class,
         EnsemblTranscriptBiotypeMappingTest.class,
         EnsemblTypeRulesTest.class,
         MailTest.class,

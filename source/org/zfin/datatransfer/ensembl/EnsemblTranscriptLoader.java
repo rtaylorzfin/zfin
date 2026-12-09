@@ -33,8 +33,8 @@ import static org.zfin.repository.RepositoryFactory.*;
  * Step 6 of the Ensembl load: the transcripts (ENSDARTs) of the genes that carry an ENSDARG after the gene load, as
  * ZDB-TSCRIPT markers, as the 10613 transcript load did: a marker/transcript named by the lower-cased ENSDART, a
  * "gene produces transcript" relationship, an {@code Ensembl_Trans} link with length tied to the assembly, and the
- * attribution. Nothing is ever deleted. A transcript whose ENSDARG is on a gene the matcher rejected is held
- * ({@code GENE_NOT_LOADED}); one whose type does not fit its gene is listed as {@code TYPE_NOTICE} or
+ * attribution. Nothing is ever deleted. A new transcript whose ENSDARG is on a gene the matcher rejected is held
+ * ({@code GENE_NOT_LOADED}); an existing one stays where it is and is reported as {@code EXISTING_TRANSCRIPT_GENE_UNLINKED}; one whose type does not fit its gene is listed as {@code TYPE_NOTICE} or
  * {@code TYPE_WARNING} (it loads either way, see {@link EnsemblTypeRules}).
  */
 final class EnsemblTranscriptLoader {
@@ -45,19 +45,51 @@ final class EnsemblTranscriptLoader {
     static final String TU_GENOTYPE = "ZDB-GENO-990623-3";
     static final String AB_GENOTYPE = "ZDB-GENO-960809-7";
 
+    /** What happens to an ENSDART whose ENSDARG has no gene to load under; {@code row} false means counted only (NO_GENE). */
+    record Held(String outcome, String gene, String detail, boolean row) {
+    }
+
+    /**
+     * An ENSDART whose ENSDARG has no loaded, kept or manual gene this run. A new one is held ({@code GENE_NOT_LOADED}, or
+     * {@code NO_GENE} when the matcher never considered the ENSDARG). An existing transcript stays where it is, on the gene it is
+     * still produced by: {@code EXISTING_TRANSCRIPT_GENE_UNLINKED}. This is distinct from {@code TRANSCRIPT_ON_OTHER_GENE}, where the
+     * ENSDARG does have a gene now, a different one.
+     *
+     * @param transcriptExists   the ENSDART already has a transcript marker
+     * @param producedBy         the genes with a gene-produces-transcript relationship to it
+     * @param held               the genes the matcher considered and rejected for the ENSDARG
+     * @param removedLinkNote    the owned link(s) this run removes for the ENSDARG, with the reason, or null
+     */
+    static Held heldOutcome(String ensdarg, boolean transcriptExists, Set<String> producedBy, Set<String> held,
+                            String removedLinkNote, String transcript) {
+        if (transcriptExists && !producedBy.isEmpty()) {
+            String why = removedLinkNote != null ? "its link was removed: " + removedLinkNote
+                    : !held.isEmpty() ? "the matcher rejected " + String.join(" ", held) : "no gene is matched to it";
+            return new Held("EXISTING_TRANSCRIPT_GENE_UNLINKED", String.join(" ", producedBy),
+                    transcript + " is still the transcript of " + String.join(" ", producedBy) + " (relationship and Ensembl_Trans link kept) but "
+                            + ensdarg + " has no gene this run; " + why + " (not changed)", true);
+        }
+        if (held.isEmpty()) {
+            return new Held("NO_GENE", "", "", false);
+        }
+        return new Held("GENE_NOT_LOADED", String.join(" ", held),
+                "the matcher did not match " + ensdarg + " to a gene, so its transcript is held", true);
+    }
+
     private EnsemblTranscriptLoader() {
     }
 
     /**
      * @param genesByEnsdarg ENSDARG to the genes whose transcripts load (after the gene load)
      * @param heldGenes      ENSDARG to the genes the matcher considered and rejected
+     * @param removedLinkNotes ENSDARG to the gene(s) whose owned link to it this run removed, with the reason
      * @param geneTypes      ZFIN marker type by gene ZDB ID
      * @param symbols        gene symbol by ZDB ID
      * @param counts         outcome counts (all transcripts, including the ones not listed as rows)
      */
     static void load(EnsemblDatabase.AssemblyInfo assembly, String attributionPub,
                      EnsemblTranscriptFastaFile fasta, Map<String, Set<String>> genesByEnsdarg,
-                     Map<String, Set<String>> heldGenes, Map<String, String> geneTypes, Map<String, String> symbols,
+                     Map<String, Set<String>> heldGenes, Map<String, String> removedLinkNotes, Map<String, String> geneTypes, Map<String, String> symbols,
                      Map<String, String> biotypeOverrides, List<EnsemblReportRow> report, Map<String, Integer> counts,
                      Map<String, Integer> unmappedBiotypes) {
         Session session = HibernateUtil.currentSession();
@@ -110,14 +142,13 @@ final class EnsemblTranscriptLoader {
         for (EnsemblTranscriptFastaFile.Entry e : fasta.entries()) {
             Set<String> genes = genesByEnsdarg.getOrDefault(e.ensdarg(), Set.of());
             if (genes.isEmpty()) {
-                Set<String> held = heldGenes.getOrDefault(e.ensdarg(), Set.of());
-                if (held.isEmpty()) {
-                    count(counts, "NO_GENE");
-                } else {
-                    count(counts, "GENE_NOT_LOADED");
-                    String gene = String.join(" ", held);
-                    report.add(new EnsemblReportRow(asm, "transcript", "GENE_NOT_LOADED", gene, symbols.getOrDefault(held.iterator().next(), ""),
-                            e.ensdarg(), e.ensdart(), "the matcher did not match " + e.ensdarg() + " to a gene, so its transcript is held"));
+                String existing = transcriptByEnsdart.get(e.ensdart());
+                Held h = heldOutcome(e.ensdarg(), existing != null, existing == null ? Set.of() : genesOfTranscript.getOrDefault(existing, Set.of()),
+                        heldGenes.getOrDefault(e.ensdarg(), Set.of()), removedLinkNotes.get(e.ensdarg()), existing);
+                count(counts, h.outcome());
+                if (h.row()) {
+                    report.add(new EnsemblReportRow(asm, "transcript", h.outcome(), h.gene(), symbols.getOrDefault(h.gene().split(" ")[0], ""),
+                            e.ensdarg(), e.ensdart(), h.detail()));
                 }
                 continue;
             }

@@ -295,7 +295,8 @@ final class EnsemblLoadReport {
             case "TYPE_NOTICE" -> "Transcript loaded; its type differs from its gene's type.";
             case "TYPE_WARNING" -> "Transcript loaded; its type is unusual for its gene's type. Check it.";
             case "TRANSCRIPT_ON_OTHER_GENE" -> "Existing transcript whose gene-produces-transcript relationship is to another gene than the one that now has its ENSDARG. Nothing was changed; the curators decide.";
-            case "GENE_NOT_LOADED" -> "Transcript held: the matcher did not match its ENSDARG to a gene.";
+            case "EXISTING_TRANSCRIPT_GENE_UNLINKED" -> "Existing transcript whose ENSDARG has no gene this run (its link was removed, or the matcher rejected it). The transcript, its gene-produces-transcript relationship and its Ensembl_Trans link stay on the gene it was created under. Nothing was changed; the curators decide.";
+            case "GENE_NOT_LOADED" -> "New transcript held: the matcher did not match its ENSDARG to a gene.";
             default -> outcome.startsWith("REMOVED_") ? "Owned link removed: " + outcome.substring(8).toLowerCase().replace('_', ' ') + "." : "";
         };
     }

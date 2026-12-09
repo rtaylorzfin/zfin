@@ -336,12 +336,18 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
                 held.computeIfAbsent(p.ensdarg(), k -> new TreeSet<>()).add(p.zdbId());
             }
         }
+        Map<String, String> removedNotes = new TreeMap<>();
+        for (EnsemblGeneMatcher.LinkResult l : result.links()) {
+            if (l.action() == EnsemblGeneMatcher.Action.REMOVE_LINK) {
+                removedNotes.merge(l.ensdarg(), l.zdbId() + " (" + l.reason() + ")", (a, b) -> a + ", " + b);
+            }
+        }
         Map<String, String> types = new HashMap<>(), symbols = new HashMap<>();
         input.zfinGenes().forEach((k, g) -> {
             types.put(k, g.type());
             symbols.put(k, g.symbol());
         });
-        EnsemblTranscriptLoader.load(assembly, pubs.attribution(), fasta, loaded, held, types, symbols, biotypeOverrides,
+        EnsemblTranscriptLoader.load(assembly, pubs.attribution(), fasta, loaded, held, removedNotes, types, symbols, biotypeOverrides,
                 run.rows, run.transcriptCounts, unmappedBiotypes);
         run.geneResultRows = EnsemblResultWriter.write(assembly, input, result, xref);
         if (!dryRun) {
