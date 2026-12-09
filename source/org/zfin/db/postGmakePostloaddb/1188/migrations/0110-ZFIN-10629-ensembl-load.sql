@@ -39,7 +39,6 @@ create table if not exists ensembl_load_gene_result (
     elgr_xref_state                  text,
     elgr_xref_zfin_ids               text,
     elgr_uniprot_state               text,
-    elgr_uniprot_previous_state        text,
     elgr_uniprot_accessions          text,
     elgr_uniprot_zfin_ids            text,
     elgr_uniprot_agrees_ncbi_not_xref boolean not null default false,

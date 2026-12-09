@@ -54,7 +54,7 @@ public class EnsemblGeneMatcherTest {
             return this;
         }
 
-        /** The ZFIN gene carries an accession (Ensembl does not list it for the ENSDARG): needed for a conflict under the strict definition. */
+        /** The ZFIN gene carries an accession that Ensembl does not list for the ENSDARG. */
         Fixture carries(String zfinGene, String accession) {
             zfinUniprot.computeIfAbsent(accession, k -> new TreeSet<>()).add(zfinGene);
             return this;
@@ -91,16 +91,13 @@ public class EnsemblGeneMatcherTest {
     }
 
     @Test
-    public void candidateWithNoUniprotAccessionIsNotInConflict() {
+    public void candidateWithNoUniprotAccessionIsInConflictWhenAnotherGeneCarriesEnsemblsAccession() {
+        // wiki case 5
         Result r = new Fixture().gene("ZDB-GENE-1", "GENE").gene("ZDB-GENE-2", "GENE")
                 .ncbiPair("ZDB-GENE-1", "1", "ENSDARG1").uniprot("ENSDARG1", "P1", "ZDB-GENE-2").run();
-        assertEquals(State.NONE, pair(r, "ZDB-GENE-1", "ENSDARG1").uniprot());
-        assertEquals("case 5: the original definition would block it", State.CONFLICT,
-                pair(r, "ZDB-GENE-1", "ENSDARG1").uniprotByDefinition().get(UniprotConflictRule.Definition.ORIGINAL));
-        assertEquals(PairOutcome.LOADED_NEW, pair(r, "ZDB-GENE-1", "ENSDARG1").outcome());
+        assertEquals(State.CONFLICT, pair(r, "ZDB-GENE-1", "ENSDARG1").uniprot());
+        assertEquals(PairOutcome.UNIPROT_CONFLICT, pair(r, "ZDB-GENE-1", "ENSDARG1").outcome());
     }
-
-    // ------------------------------------------------------------ sorting
 
     @Test
     public void oneToOneWithNoXrefIsLoaded() {
@@ -231,13 +228,12 @@ public class EnsemblGeneMatcherTest {
     }
 
     @Test
-    public void uniprotSharedAccessionIsAConflictUnderMiddle() {
-        // wiki case 4: two ZFIN genes carry the accession Ensembl lists; the candidate is one of them (NARROW and ORIGINAL would load it)
+    public void uniprotSharedAccessionIsAConflict() {
+        // wiki case 4: two ZFIN genes carry the accession Ensembl lists; the candidate is one of them
         Fixture f = new Fixture().gene("ZDB-GENE-1", "GENE").gene("ZDB-GENE-2", "GENE")
                 .ncbiPair("ZDB-GENE-1", "1", "ENSDARG1").uniprot("ENSDARG1", "P1", "ZDB-GENE-1", "ZDB-GENE-2");
         PairResult p = pair(f.run(), "ZDB-GENE-1", "ENSDARG1");
         assertEquals(PairOutcome.UNIPROT_CONFLICT, p.outcome());
-        assertEquals(State.AGREE, p.uniprotByDefinition().get(UniprotConflictRule.Definition.NARROW));
     }
 
     @Test
@@ -408,6 +404,26 @@ public class EnsemblGeneMatcherTest {
         assertEquals(LinkOutcome.MANUAL_LINK_UNCONFIRMED, link(r, "ENSDARG2", "ZDB-GENE-2").outcome());
         assertTrue(r.transcriptPairs().contains("ENSDARG1|ZDB-GENE-1"));
         assertTrue(r.transcriptPairs().contains("ENSDARG2|ZDB-GENE-2"));
+    }
+
+    @Test
+    public void manualOnlyLinkWithNoNcbiCandidateGetsItsTranscripts() {
+        // ZFIN has a manual link; NCBI and the xref know nothing about it: its ENSDARTs still load under the gene
+        Fixture f = new Fixture().gene("ZDB-GENE-1", "GENE").link("ENSDARG1", "ZDB-GENE-1", CURATION);
+        Result r = f.run();
+        assertTrue(r.pairs().isEmpty());
+        assertEquals(LinkOutcome.MANUAL_LINK_UNCONFIRMED, link(r, "ENSDARG1", "ZDB-GENE-1").outcome());
+        assertEquals(Set.of("ENSDARG1|ZDB-GENE-1"), r.transcriptPairs());
+    }
+
+    @Test
+    public void mixedLinkGetsItsTranscriptsEvenWhenTheMatcherRejectsThePair() {
+        // managed and manual attribution on one link; NCBI names another ENSDARG for the gene
+        Fixture f = new Fixture().gene("ZDB-GENE-1", "GENE").ncbiPair("ZDB-GENE-1", "1", "ENSDARG2")
+                .link("ENSDARG1", "ZDB-GENE-1", MANAGED, CURATION);
+        Result r = f.run();
+        assertEquals(LinkKind.MIXED, link(r, "ENSDARG1", "ZDB-GENE-1").kind());
+        assertTrue(r.transcriptPairs().contains("ENSDARG1|ZDB-GENE-1"));
     }
 
     @Test

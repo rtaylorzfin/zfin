@@ -59,7 +59,7 @@ final class EnsemblLoadReport {
         for (PairResult p : r.pairs()) {
             String evidence = (p.source() == Source.Z11_BRIDGE ? "z11 bridge" : "NCBI GeneID " + String.join("|", ncbi.getOrDefault(p.zdbId(), Set.of())))
                     + "; xref " + p.xref() + labelled(p.xrefGenes(), sym) + "; UniProt " + p.uniprot() + labelled(p.uniprotGenes(), sym)
-                    + " (by definition: " + p.uniprotByDefinition() + "); Ensembl biotype " + in.geneBiotypes().get(p.ensdarg())
+                    + "; Ensembl biotype " + in.geneBiotypes().get(p.ensdarg())
                     + ", ZFIN type " + in.zfinGenes().get(p.zdbId()).type() + "; " + p.sorting();
             String detail = switch (p.outcome()) {
                 case XREF_CONFLICT -> evidence + "; informational: UniProt agrees with NCBI and not the xref = " + p.uniprotAgreesWithNcbiNotXref();
@@ -133,18 +133,12 @@ final class EnsemblLoadReport {
             Result r = run.result;
             Map<String, Integer> out = new TreeMap<>();
             Map<Sorting, Integer> sorting = new EnumMap<>(Sorting.class);
-            java.util.Map<UniprotConflictRule.Definition, Integer> uniprotOthers = new java.util.EnumMap<>(UniprotConflictRule.Definition.class);
             int uniprotNow = 0, tie = 0, b55 = 0, b55Loaded = 0;
             for (PairResult p : r.pairs()) {
                 out.merge(p.outcome().name(), 1, Integer::sum);
                 sorting.merge(p.sorting(), 1, Integer::sum);
                 if (p.sorting() == Sorting.ONE_TO_ONE) {
                     uniprotNow += p.uniprot() == State.CONFLICT ? 1 : 0;
-                    p.uniprotByDefinition().forEach((d, st) -> {
-                        if (d != UniprotConflictRule.IN_FORCE) {
-                            uniprotOthers.merge(d, st == State.CONFLICT ? 1 : 0, Integer::sum);
-                        }
-                    });
                 }
                 tie += p.uniprotAgreesWithNcbiNotXref() ? 1 : 0;
                 if (p.build55Only()) {
@@ -156,13 +150,7 @@ final class EnsemblLoadReport {
                     .append("; ZFIN links now ").append(r.links().size()).append(" (owned ").append(r.ownedLinks()).append(")\n");
             s.append("  Candidate pairs ").append(r.pairs().size()).append(": ").append(sorting).append('\n');
             s.append("  Pair outcomes: ").append(out).append('\n');
-            s.append("  UniProt conflict (blocks, definition ").append(UniprotConflictRule.IN_FORCE).append("): ").append(uniprotNow)
-                    .append(" of the 1:1 pairs\n");
-            for (UniprotConflictRule.Definition d : UniprotConflictRule.Definition.values()) {
-                if (d != UniprotConflictRule.IN_FORCE) {
-                    s.append("    for the record, definition ").append(d).append(" would block ").append(uniprotOthers.getOrDefault(d, 0)).append('\n');
-                }
-            }
+            s.append("  UniProt conflict (blocks): ").append(uniprotNow).append(" of the 1:1 pairs\n");
             s.append("  Informational, xref conflicts where UniProt agrees with NCBI and not the xref: ").append(tie).append('\n');
             if (b55 > 0 || run.assembly.equals("z12tu")) {
                 s.append("  NCBI_BUILD55_ONLY: ").append(b55).append(" candidate pairs rest on build 55 only; ").append(b55Loaded)
@@ -282,11 +270,12 @@ final class EnsemblLoadReport {
             case "LOADED_NEW" -> "New link: NCBI, Ensembl's xref and UniProt agree or are silent, types fit.";
             case "LOADED_Z11_BRIDGE" -> "New link for a gene with no NCBI Gene ID, through the GRCz11 ENSDARG and the frozen z11 to z12 mapping.";
             case "ALREADY_LOADED", "KEPT_Z11_BRIDGE" -> "Existing link the load owns that is still supported.";
-            case "MANUAL_LINK_CONFIRMED" -> "Manually added link that everything confirms; the load's attribution is added (summary count only).";
-            case "MANUAL_LINK_DISAGREES" -> "Manually added link that NCBI or the xref disagrees with. It stays and its transcripts load. Check it.";
+            case "MANUAL_LINK_CONFIRMED" -> "Manually added link that everything confirms; the load's attribution is added (summary count only). Its transcripts load under the gene, as for every manually attributed link.";
+            case "MANUAL_LINK_DISAGREES" -> "Manually added link that NCBI or the xref disagrees with. It stays and its transcripts load (every manually attributed link keeps its transcripts, whatever the evidence). Check it.";
+            case "MANUAL_LINK_UNCONFIRMED" -> "Manually added link that nothing confirms or contradicts. It stays and its transcripts load, as for every manually attributed link.";
             case "ONE_TO_N", "N_TO_ONE", "N_TO_M" -> "Not loaded: the candidate is not 1:1 (a gene with several ENSDARGs, an ENSDARG with several genes, or both).";
             case "XREF_CONFLICT" -> "Not loaded: Ensembl's own xref names a different ZFIN gene. An existing owned link is removed.";
-            case "UNIPROT_CONFLICT" -> "Not loaded: Ensembl's UniProt accessions belong to other ZFIN genes, not the candidate. An existing owned link is removed.";
+            case "UNIPROT_CONFLICT" -> "Not loaded: a UniProt accession Ensembl lists for the ENSDARG is on a ZFIN gene other than the candidate. An existing owned link is removed.";
             case "TYPE_MISMATCH", "UNMAPPED_GENE_BIOTYPE" -> "Not loaded: the Ensembl gene biotype does not fit the ZFIN gene type (type table under curator review).";
             case "BLOCKED_BY_MANUAL_LINK" -> "Not loaded: a manual link for the same gene or ENSDARG wins. An existing owned link is removed.";
             case "NCBI_BUILD55_ONLY" -> "The evidence for this pair is in NCBI build 55 only (frozen GRCz12tu evidence); NCBI dropped it by build 56.";

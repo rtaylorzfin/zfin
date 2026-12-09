@@ -28,7 +28,7 @@ public class EnsemblMatchController {
 
     static final String[] COLUMNS = {"elgr_assembly", "elgr_ensdarg", "elgr_zdb_id", "elgr_outcome", "elgr_detail", "elgr_source",
             "elgr_sorting", "elgr_ncbi_gene_ids", "elgr_xref_state", "elgr_xref_zfin_ids", "elgr_uniprot_state",
-            "elgr_uniprot_previous_state", "elgr_uniprot_accessions", "elgr_uniprot_zfin_ids", "elgr_uniprot_agrees_ncbi_not_xref",
+            "elgr_uniprot_accessions", "elgr_uniprot_zfin_ids", "elgr_uniprot_agrees_ncbi_not_xref",
             "elgr_gene_biotype", "elgr_zfin_type", "elgr_build55_only", "elgr_run_date"};
 
     @RequestMapping("/ensembl-match/{zdbId}")
@@ -39,7 +39,7 @@ public class EnsemblMatchController {
         String where = byEnsdarg ? "r.ensdarg = :key" : "r.zdbId = :key" + (ensdarg == null ? "" : " and r.ensdarg = :ensdarg");
         var query = session.createQuery("""
                 select r.assembly, r.ensdarg, r.zdbId, r.outcome, r.detail, r.source, r.sorting, r.ncbiGeneIds, r.xrefState, r.xrefZfinIds,
-                       r.uniprotState, r.uniprotPreviousState, r.uniprotAccessions, r.uniprotZfinIds, r.uniprotAgreesNcbiNotXref,
+                       r.uniprotState, r.uniprotAccessions, r.uniprotZfinIds, r.uniprotAgreesNcbiNotXref,
                        r.geneBiotype, r.zfinType, r.build55Only, r.runDate
                   from EnsemblLoadGeneResult r""" + " where " + where + " order by r.assembly, r.ensdarg", Object[].class)
                 .setParameter("key", key);

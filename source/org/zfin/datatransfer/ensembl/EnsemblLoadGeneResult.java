@@ -43,8 +43,6 @@ public class EnsemblLoadGeneResult {
     private String xrefZfinIds;
     @Column(name = "elgr_uniprot_state")
     private String uniprotState;
-    @Column(name = "elgr_uniprot_previous_state")
-    private String uniprotPreviousState;
     @Column(name = "elgr_uniprot_accessions")
     private String uniprotAccessions;
     @Column(name = "elgr_uniprot_zfin_ids")
