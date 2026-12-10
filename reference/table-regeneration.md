@@ -95,22 +95,35 @@ These tables use the rename-and-recreate concept but with a fixed `_old` suffix.
 
 | Live Table | Staging Table | Old Name | Regen Function | Source File |
 |------------|---------------|----------|----------------|-------------|
-| `expression_term_fast_search` | `xpatfs_temp` | `xpatfs_old` | `regen_expression_term_fast_search()` | `lib/DB_functions/regen_expression_term_fast_search.sql` |
 | `feature_stats` | `feature_stats_temp` | `feature_stats_old` | `regen_feature_term_fast_search()` | `lib/DB_functions/regen_feature_term_fast_search.sql` |
 
-**Purpose**: `expression_term_fast_search` stores expression results with transitive term ancestry for search indexing. `feature_stats` holds antibody/probe expression annotations for anatomy ontology detail pages.
+**Purpose**: `feature_stats` holds antibody/probe expression annotations for anatomy ontology detail pages.
 
 **Note**: These do not use the `regen_cleanup_renamed_tables()` function. Old tables are dropped at the beginning of the next regen cycle.
 
-### Managed by `pheno_term_regen.sql`
+### Managed by `pheno_term_regen.sql` (incremental apply, ZFIN-10368)
 
-Called from `regen.sh`. Uses timestamped `_old_` naming with cleanup support. Wrapped in a `DO $$` block.
+Called from `regen.sh` and `regenPhenotypeMart.sh`. **Not** rename-and-recreate: the live table is never renamed, truncated or recreated. The script builds `pheno_term_fast_search_desired` (dropped at the end), then in one transaction deletes live rows that are not in it and inserts the missing ones, matched on the natural key `(ptfs_psg_id, ptfs_term_zdb_id, ptfs_tag, ptfs_is_direct_annotation)` (unique, `NULLS NOT DISTINCT`, index `pheno_term_fast_search_natkey_uq`, migration `1189/0030`). With `is_direct` in the key there is nothing to UPDATE. `ptfs_pk_id` and `ptfs_phenos_created_date` are assigned only on insert. It prints `ZFIN-10368: ... desired=N deleted=N inserted=N` and a timing line.
 
-| Live Table | Staging Table | Source File |
+| Live Table | Desired Table | Source File |
 |------------|---------------|-------------|
-| `pheno_term_fast_search` | `pheno_term_fast_search_tmp` | `server_apps/DB_maintenance/pheno/pheno_term_regen.sql` |
+| `pheno_term_fast_search` | `pheno_term_fast_search_desired` | `server_apps/DB_maintenance/pheno/pheno_term_regen.sql` |
 
-**Purpose**: Stores phenotype observation IDs paired with ontology term IDs (both direct annotations and transitive ancestors via `all_term_contains`). Powers phenotype-by-term queries through Hibernate (`PhenotypeTermFastSearch` entity). Has FKs to `phenotype_observation_generated` and `term`.
+**Purpose**: Stores phenotype observation IDs paired with ontology term IDs (direct annotations with `is_direct = true`, and transitive ancestors via `all_term_contains` with `is_direct` NULL). Powers phenotype-by-term queries through Hibernate (`PhenotypeTermFastSearch` entity). Has FKs to `phenotype_observation_generated` (ON DELETE CASCADE) and `term`. Old `pheno_term_fast_search_old_*` tables from the previous approach are still dropped by the cleanup below.
+
+### Incremental apply (ZFIN-10368)
+
+These tables are no longer rebuilt-and-swapped. Each regen builds a `*_desired` table (dropped at the end), then in one transaction deletes live rows that are gone, updates changed ones (only if a non-key column can change) and inserts new ones, matched on a natural key with a unique `NULLS NOT DISTINCT` index (migrations `1189/00x0`). Surrogate ids and creation dates are assigned only on insert. Each prints `ZFIN-10368: ... desired=N deleted=N [updated=N] inserted=N`.
+
+| Live Table | Natural key | Regen |
+|------------|-------------|-------|
+| `pheno_term_fast_search` | `(ptfs_psg_id, ptfs_term_zdb_id, ptfs_tag, ptfs_is_direct_annotation)` | `pheno_term_regen.sql` (details below) |
+| `expression_term_fast_search` | `(etfs_xpatres_pk_id, etfs_term_zdb_id)`; `etfs_is_xpatres_term` is updated | `regen_expression_term_fast_search()`; the former `xpatfs_old`/`xpatfs_temp`/`xpatfs_working` copies are gone (dropped by migration 1189/0040) |
+| `ncbi_ortholog_external_reference` | all three columns (`noer_ak_index`, already unique; no migration) | `loadAndUpdateNCBIOrthologs.sql` (`Update-Orthology_w`): deletes/inserts from `tmp_noer_desired`; the notices are `select` output in the job log |
+| `genotype_figure_fast_search` | all columns but `gffs_serial_id`/`gffs_date_created` | `regen_genofig_finish('f', 0)` inside `regen_genox()`; `genotype_figure_fast_search_desired` replaces `_new` (migration 1189/0060). The `vUpdate` branch is unchanged |
+| `fish_components` | `(fc_fish_zdb_id, fc_genotype_zdb_id, fc_affector_zdb_id, fc_gene_zdb_id, fc_construct_zdb_id)`; `fc_fish_name` is updated | `regen_fish_components()` (migration 1189/0050) |
+| `clean_expression_fast_search` | `(cefs_mrkr_zdb_id, cefs_genox_zdb_id)` (already the primary key; no migration) | `regen_clean_expression()`; the build is unchanged, the swap is replaced by a delete/insert apply from `clean_expression_fast_search_desired` |
+| `sequence_feature_chromosome_location_generated` | all columns but `sfclg_pk_id`/`sfclg_date_created` (`uq_sfclg_unique_location`, already unique; no migration) | two writers, each owning a slice, each now a `tmp_*_desired` table plus a delete/insert apply in one transaction: `Ensembl/updateSequenceFeatureChromosomeLocation.sql` (`Refresh-GBrowse-Tracks_d`, run by both knockdown scripts; slice: Gbrowse, Zv9 Gbrowse, DirectSubmission, UCSC, Ensembl without evidence code, the feature part of `ZFIN`) and `refreshChromosomeMart.sql` (`Regenerate-Chromosome-Mart_d`; slice: `other map location`, `General Load`). Notices `ZFIN-10368: sfclg ... desired=N deleted=N inserted=N`. The ENSDARG fallback rows are added by `updateSequenceFeatureChromosomeLocationPostgres.sql` (unchanged, guarded insert). `pruneUcscLinks.sh` deletes the UCSC rows not in refGene after the refresh, so ~3k UCSC rows are re-inserted and deleted again daily |
 
 ## Cleanup
 
@@ -164,7 +177,7 @@ Run order:
 5. `regen_expression_term_fast_search()` — expression_term_fast_search
 6. `regen_clean_expression()` — clean_expression_fast_search
 7. `regen_fish_components()` — (not a rename-and-recreate table)
-8. `pheno_term_regen.sql` — pheno_term_fast_search
+8. `pheno_term_regen.sql` — pheno_term_fast_search (incremental apply)
 9. `regenExpressionSearchAnatomy.sql`
 10. `VACUUM ANALYZE`
 
