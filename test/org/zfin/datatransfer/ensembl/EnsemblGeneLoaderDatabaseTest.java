@@ -273,4 +273,154 @@ public class EnsemblGeneLoaderDatabaseTest extends AbstractDatabaseTest {
             assertTrue(pubs.managed().contains(pubs.attribution()));
         });
     }
+
+    // ------------------------------------------------------------ transcripts left on a gene that lost the ENSDARG
+
+    private static EnsemblTranscriptFastaFile fasta(String... ensdartEnsdarg) throws Exception {
+        java.nio.file.Path f = java.nio.file.Files.createTempFile("ensdart-test", ".fa");
+        StringBuilder sb = new StringBuilder();
+        for (String pair : ensdartEnsdarg) {
+            String[] p = pair.split("=");
+            sb.append(">").append(p[0]).append(".1 cdna GRCz12ab:7:1:100:-1 gene:").append(p[1])
+                    .append(".1 gene_biotype:protein_coding transcript_biotype:protein_coding\nACGTACGTAC\n");
+        }
+        java.nio.file.Files.writeString(f, sb.toString());
+        try {
+            return EnsemblTranscriptFastaFile.read(f);
+        } finally {
+            java.nio.file.Files.delete(f);
+        }
+    }
+
+    private static EnsemblTranscriptDeletion.Plan loadTranscripts(EnsemblDatabase.AssemblyInfo a, String pub, EnsemblTranscriptFastaFile fasta,
+                                                                  Map<String, Set<String>> genes, List<EnsemblReportRow> report,
+                                                                  Map<String, Integer> counts) {
+        EnsemblTranscriptDeletion.Plan plan = EnsemblTranscriptLoader.plan(a, pub, fasta, genes, Map.of());
+        EnsemblTranscriptLoader.load(a, pub, fasta, genes, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), report, counts, new TreeMap<>(), plan);
+        return plan;
+    }
+
+    private static String transcriptOf(Connection c, String ensdart) throws Exception {
+        List<String[]> rows = query(c, "select dblink_linked_recid from db_link where dblink_acc_num = ?", ensdart);
+        return rows.isEmpty() ? null : rows.get(0)[0];
+    }
+
+    @Test
+    public void transcriptsOfAnUnlinkedOrMovedEnsdargAreDeletedUnlessTheyAreCurated() {
+        work(c -> {
+            EnsemblDatabase.AssemblyInfo a = z12ab(c);
+            String pub = EnsemblDatabase.publications().attribution();
+            List<String> g = freeGenes(c, a);
+            String[] t = {"ENSDART00000990001", "ENSDART00000990002", "ENSDART00000990003", "ENSDART00000990004"};
+            String[] e = {"ENSDARG00000990001", "ENSDARG00000990002", "ENSDARG00000990003", "ENSDARG00000990004"};
+            EnsemblTranscriptFastaFile fasta = fasta(t[0] + "=" + e[0], t[1] + "=" + e[1], t[2] + "=" + e[2], t[3] + "=" + e[3]);
+
+            // run 1: four ENSDARGs, each on its own gene: four transcripts are created
+            Map<String, Set<String>> first = new TreeMap<>();
+            for (int i = 0; i < 4; i++) {
+                first.put(e[i], Set.of(g.get(i)));
+            }
+            Map<String, Integer> counts1 = new TreeMap<>();
+            EnsemblTranscriptDeletion.Plan plan1 = loadTranscripts(a, pub, fasta, first, new ArrayList<>(), counts1);
+            assertEquals(0, plan1.decisions().size());
+            assertEquals(4, (int) counts1.get("TRANSCRIPT_ADDED"));
+            String[] tscript = new String[4];
+            for (int i = 0; i < 4; i++) {
+                tscript[i] = transcriptOf(c, t[i]);
+                assertNotNull(t[i], tscript[i]);
+            }
+            // the curation: an alias on transcript 2, a publication that is not the load's on transcript 3
+            String aliasId = single(c, "id", "select get_id_and_insert_active_data('DALIAS')");
+            try (var s = c.prepareStatement("insert into data_alias (dalias_zdb_id, dalias_data_zdb_id, dalias_alias, dalias_alias_lower, dalias_group_id) values (?,?,?,?,1)")) {
+                s.setString(1, aliasId);
+                s.setString(2, tscript[1]);
+                s.setString(3, "curated alias");
+                s.setString(4, "curated alias");
+                s.executeUpdate();
+            }
+            try (var s = c.prepareStatement("insert into record_attribution (recattrib_data_zdb_id, recattrib_source_zdb_id) values (?,?)")) {
+                s.setString(1, tscript[2]);
+                s.setString(2, CURATION);
+                s.executeUpdate();
+            }
+            HibernateUtil.currentSession().flush();
+
+            // run 2: ENSDARGs 1-3 have no gene any more; ENSDARG 4 is on gene 1 now (it moved)
+            Map<String, Set<String>> second = new TreeMap<>();
+            second.put(e[3], Set.of(g.get(0)));
+            List<EnsemblReportRow> report = new ArrayList<>();
+            Map<String, Integer> counts2 = new TreeMap<>();
+            EnsemblTranscriptDeletion.Plan plan2 = loadTranscripts(a, pub, fasta, second, report, counts2);
+            assertEquals(4, plan2.decisions().size());
+            assertEquals("the clean unlinked one and the moved one", 2, plan2.deletions());
+            assertEquals("the one with an alias and the one with another attribution", 2, plan2.blocked());
+
+            assertNull("unlinked and clean: deleted", transcriptOf(c, t[0]));
+            assertEquals("its marker is gone too", 0, count(c, "select count(*) from marker where mrkr_zdb_id = ?", tscript[0]));
+            assertEquals("and the relationship", 0, count(c, "select count(*) from marker_relationship where mrel_mrkr_2_zdb_id = ?", tscript[0]));
+            assertEquals("and the active data of the relationship (no orphan)", 0, count(c, """
+                    select count(*) from zdb_active_data where zactvd_zdb_id like 'ZDB-MREL-%'
+                       and not exists (select 1 from marker_relationship where mrel_zdb_id = zactvd_zdb_id)"""));
+            assertEquals("curated by an alias: kept", tscript[1], transcriptOf(c, t[1]));
+            assertEquals("its alias is intact", 1, count(c, "select count(*) from data_alias where dalias_zdb_id = ?", aliasId));
+            assertEquals("another attribution: kept", tscript[2], transcriptOf(c, t[2]));
+            assertEquals("kept ones keep their relationship", 1, count(c, "select count(*) from marker_relationship where mrel_mrkr_2_zdb_id = ?", tscript[1]));
+
+            String moved = transcriptOf(c, t[3]);
+            assertNotNull("the moved ENSDART has a transcript again", moved);
+            assertNotEquals("with a new ZDB ID", tscript[3], moved);
+            assertEquals("on the new gene", 1, count(c, "select count(*) from marker_relationship where mrel_mrkr_1_zdb_id = ? and mrel_mrkr_2_zdb_id = ? and mrel_type = 'gene produces transcript'", g.get(0), moved));
+            assertEquals("the old one is gone", 0, count(c, "select count(*) from marker where mrkr_zdb_id = ?", tscript[3]));
+            assertEquals("old to new in zdb_replaced_data", 1, count(c, "select count(*) from zdb_replaced_data where zrepld_old_zdb_id = ? and zrepld_new_zdb_id = ?", tscript[3], moved));
+
+            assertEquals(1, (int) counts2.get("TRANSCRIPT_DELETED_ENSDARG_UNLINKED"));
+            assertEquals(1, (int) counts2.get("TRANSCRIPT_DELETED_ENSDARG_MOVED"));
+            assertEquals(2, (int) counts2.get("TRANSCRIPT_CURATED_NOT_DELETED"));
+            String detail = report.stream().filter(r -> r.outcome().equals("TRANSCRIPT_CURATED_NOT_DELETED") && r.ensdart().equals(t[1])).findFirst().orElseThrow().detail();
+            assertTrue(detail, detail.contains("data_alias"));
+            String detail2 = report.stream().filter(r -> r.outcome().equals("TRANSCRIPT_CURATED_NOT_DELETED") && r.ensdart().equals(t[2])).findFirst().orElseThrow().detail();
+            assertTrue(detail2, detail2.contains(CURATION));
+        });
+    }
+
+    @Test
+    public void aTranscriptAnotherAssemblyStillWantsIsNotDeleted() {
+        work(c -> {
+            EnsemblDatabase.AssemblyInfo a = z12ab(c);
+            EnsemblDatabase.AssemblyInfo other = EnsemblDatabase.trackedAssemblies().stream().filter(x -> x.code().equals("z13ab")).findFirst().orElseThrow();
+            String pub = EnsemblDatabase.publications().attribution();
+            List<String> g = freeGenes(c, a);
+            String ensdart = "ENSDART00000990011", ensdarg = "ENSDARG00000990011";
+            EnsemblTranscriptFastaFile fasta = fasta(ensdart + "=" + ensdarg);
+            loadTranscripts(a, pub, fasta, Map.of(ensdarg, Set.of(g.get(0))), new ArrayList<>(), new TreeMap<>());
+            String transcript = transcriptOf(c, ensdart);
+            assertNotNull(transcript);
+            // the same ENSDART is in GRCz13ab too, and there the gene still has its Ensembl link
+            String dblink = single(c, "link", "select dblink_zdb_id from db_link where dblink_acc_num = ?", ensdart);
+            try (var st = c.prepareStatement("insert into db_link_assembly (dbla_dblink_zdb_id, dbla_a_pk_id) values (?,?)")) {
+                st.setString(1, dblink);
+                st.setLong(2, other.id());
+                st.executeUpdate();
+            }
+            insertLink(c, other, g.get(0), "ENSDARG00000990012", pub);
+            HibernateUtil.currentSession().flush();
+
+            // GRCz12ab no longer gives the ENSDARG a gene: the transcript stays
+            Map<String, Integer> counts = new TreeMap<>();
+            EnsemblTranscriptDeletion.Plan plan = loadTranscripts(a, pub, fasta, Map.of(), new ArrayList<>(), counts);
+            assertEquals(0, plan.deletions());
+            assertEquals(1, plan.keptForOtherAssembly());
+            assertEquals(transcript, transcriptOf(c, ensdart));
+
+            // once the other assembly's link is gone too, it is deleted
+            try (var st = c.prepareStatement("delete from db_link where dblink_linked_recid = ? and dblink_acc_num = ?")) {
+                st.setString(1, g.get(0));
+                st.setString(2, "ENSDARG00000990012");
+                st.executeUpdate();
+            }
+            plan = loadTranscripts(a, pub, fasta, Map.of(), new ArrayList<>(), new TreeMap<>());
+            assertEquals(1, plan.deletions());
+            assertNull(transcriptOf(c, ensdart));
+        });
+    }
 }

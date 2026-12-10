@@ -9,9 +9,12 @@ import java.util.Set;
  * The type rules of the Ensembl load, in one place. Pure: no database, no files.
  *
  * <p><b>Gene types.</b> A match is made only if the ZFIN gene's marker type is one the Ensembl gene biotype allows
- * ({@link #allowedGeneTypes}). A mismatch is not loaded and is reported. This table is a proposal for curator review,
- * in particular {@code GENE} against Ensembl {@code lncRNA} (not accepted here) and {@code LNCRNAG} against
- * {@code LINCRNAG} (both accepted for an Ensembl lncRNA).
+ * ({@link #allowedGeneTypes}). A mismatch is not loaded and is reported. The types must match exactly: an Ensembl
+ * {@code lncRNA} is a ZFIN {@code LNCRNAG} only (not {@code LINCRNAG}, not {@code NCRNAG}, not {@code GENE}), {@code lincRNA} a
+ * {@code LINCRNAG} only. Where ZFIN has no exact gene type, the nearest is used and listed here: {@code antisense},
+ * {@code sense_intronic} and {@code sense_overlapping} (lncRNA subclasses) are {@code LNCRNAG}; {@code snRNA}, {@code misc_RNA},
+ * {@code sRNA} and {@code ribozyme} are the generic {@code NCRNAG}; {@code processed_transcript} and {@code TEC} have no honest ZFIN
+ * gene type and are not mapped.
  *
  * <p><b>Transcript types.</b> A transcript whose ZFIN type belongs to the gene's own type family is silent. Any
  * other combination still loads and is a {@link Level#NOTICE}; the combinations that look wrong for biological reasons
@@ -27,8 +30,6 @@ public final class EnsemblTypeRules {
 
     public enum Level {NONE, NOTICE, WARNING}
 
-    private static final Set<String> LNC_GENES = Set.of("LNCRNAG", "LINCRNAG", "NCRNAG");
-
     /** ZFIN gene marker types accepted for an Ensembl gene biotype; {@code null} when the biotype is not mapped. */
     public static Set<String> allowedGeneTypes(String ensemblGeneBiotype) {
         if (ensemblGeneBiotype == null) {
@@ -43,8 +44,8 @@ public final class EnsemblTypeRules {
             return Set.of("GENE");
         }
         return switch (b) {
-            case "lncRNA", "lincRNA", "antisense", "sense_intronic", "sense_overlapping", "processed_transcript",
-                 "TEC" -> LNC_GENES;
+            case "lncRNA", "antisense", "sense_intronic", "sense_overlapping" -> Set.of("LNCRNAG");
+            case "lincRNA" -> Set.of("LINCRNAG");
             case "miRNA" -> Set.of("MIRNAG");
             case "snoRNA", "scaRNA" -> Set.of("SNORNAG");
             case "snRNA", "misc_RNA", "sRNA", "ribozyme" -> Set.of("NCRNAG");

@@ -34,6 +34,9 @@ final class EnsemblLoadReport {
         Map<String, Integer> transcriptCounts = new TreeMap<>();
         int maxRemovals;
         int geneResultRows;
+        /** transcripts the plan deletes (the transcript cap counts these) and the load-owned transcripts of the assembly */
+        int transcriptDeletions;
+        long ownedTranscripts;
         final List<EnsemblReportRow> rows = new ArrayList<>();
     }
 
@@ -178,6 +181,11 @@ final class EnsemblLoadReport {
             if (!run.transcriptCounts.isEmpty()) {
                 s.append("  Transcripts: ").append(run.transcriptCounts).append('\n');
             }
+            if (run.ownedTranscripts > 0 || run.transcriptDeletions > 0) {
+                s.append(String.format("  Transcript deletions: %d of %d load-owned transcripts = %.2f%% (cap MAX_REMOVALS %d%%)%n",
+                        run.transcriptDeletions, run.ownedTranscripts,
+                        run.ownedTranscripts == 0 ? 0.0 : 100.0 * run.transcriptDeletions / run.ownedTranscripts, run.maxRemovals));
+            }
         }
         if (!info.unmappedBiotypes().isEmpty()) {
             s.append("\nTranscript biotypes with no ZFIN type: ").append(info.unmappedBiotypes()).append('\n');
@@ -283,8 +291,10 @@ final class EnsemblLoadReport {
             case "LOAD_ATTRIBUTION_REMOVED" -> "The link also has a manual attribution, so it stays; only the load's attribution was removed.";
             case "TYPE_NOTICE" -> "Transcript loaded; its type differs from its gene's type.";
             case "TYPE_WARNING" -> "Transcript loaded; its type is unusual for its gene's type. Check it.";
-            case "TRANSCRIPT_ON_OTHER_GENE" -> "Existing transcript whose gene-produces-transcript relationship is to another gene than the one that now has its ENSDARG. Nothing was changed; the curators decide.";
-            case "EXISTING_TRANSCRIPT_GENE_UNLINKED" -> "Existing transcript whose ENSDARG has no gene this run (its link was removed, or the matcher rejected it). The transcript, its gene-produces-transcript relationship and its Ensembl_Trans link stay on the gene it was created under. Nothing was changed; the curators decide.";
+            case "TRANSCRIPT_DELETED_ENSDARG_UNLINKED" -> "Existing transcript deleted (its gene-produces-transcript relationship, its Ensembl_Trans link and the marker): its ENSDARG has no gene this run (the link was removed, or the matcher rejected it). Only a transcript the load created and nobody has curated is deleted.";
+            case "TRANSCRIPT_DELETED_ENSDARG_MOVED" -> "Existing transcript deleted because its ENSDARG is on another gene now; a new transcript was created on that gene (new ZDB ID). zdb_replaced_data records old ID to new ID.";
+            case "TRANSCRIPT_KEPT_FOR_OTHER_ASSEMBLY" -> "Counted only. An existing transcript whose ENSDARG has no gene (or another gene) in this assembly, but that is also tied to another assembly where its gene still has an Ensembl link (the same ENSDART is in two assemblies' files, so it is one transcript). Not deleted.";
+            case "TRANSCRIPT_CURATED_NOT_DELETED" -> "Existing transcript whose ENSDARG has no gene, or another gene, this run, but that the load does not own (another owner, another attribution, another relationship or link, or a row in some other table refers to it). Nothing was changed; the detail says what holds it, the curators decide. For a moved ENSDARG nothing is created on the new gene.";
             case "GENE_NOT_LOADED" -> "New transcript held: the matcher did not match its ENSDARG to a gene.";
             default -> outcome.startsWith("REMOVED_") ? "Owned link removed: " + outcome.substring(8).toLowerCase().replace('_', ' ') + "." : "";
         };

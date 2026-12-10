@@ -27,15 +27,25 @@ public class EnsemblTypeRulesTest {
     }
 
     @Test
-    public void longNonCodingAcceptsAllThreeNoncodingGeneTypesButNotGene() {
-        Set<String> lnc = Set.of("LNCRNAG", "LINCRNAG", "NCRNAG");
-        for (String b : new String[]{"lncRNA", "lincRNA", "antisense", "sense_intronic", "sense_overlapping",
-                "processed_transcript", "TEC"}) {
-            assertEquals(b, lnc, EnsemblTypeRules.allowedGeneTypes(b));
+    public void longNonCodingTypesMustMatchExactly() {
+        assertEquals(Set.of("LNCRNAG"), EnsemblTypeRules.allowedGeneTypes("lncRNA"));
+        assertEquals(Set.of("LINCRNAG"), EnsemblTypeRules.allowedGeneTypes("lincRNA"));
+        for (String b : new String[]{"antisense", "sense_intronic", "sense_overlapping"}) {
+            assertEquals(b, Set.of("LNCRNAG"), EnsemblTypeRules.allowedGeneTypes(b));
         }
-        assertEquals(GeneTypeCheck.MISMATCH, EnsemblTypeRules.checkGeneType("lncRNA", "GENE"));
         assertEquals(GeneTypeCheck.MATCH, EnsemblTypeRules.checkGeneType("lncRNA", "LNCRNAG"));
-        assertEquals(GeneTypeCheck.MATCH, EnsemblTypeRules.checkGeneType("lncRNA", "LINCRNAG"));
+        assertEquals(GeneTypeCheck.MISMATCH, EnsemblTypeRules.checkGeneType("lncRNA", "LINCRNAG"));
+        assertEquals(GeneTypeCheck.MISMATCH, EnsemblTypeRules.checkGeneType("lncRNA", "NCRNAG"));
+        assertEquals(GeneTypeCheck.MISMATCH, EnsemblTypeRules.checkGeneType("lncRNA", "GENE"));
+        assertEquals(GeneTypeCheck.MATCH, EnsemblTypeRules.checkGeneType("lincRNA", "LINCRNAG"));
+        assertEquals(GeneTypeCheck.MISMATCH, EnsemblTypeRules.checkGeneType("lincRNA", "LNCRNAG"));
+    }
+
+    @Test
+    public void processedTranscriptAndTecHaveNoZfinGeneType() {
+        assertNull(EnsemblTypeRules.allowedGeneTypes("processed_transcript"));
+        assertNull(EnsemblTypeRules.allowedGeneTypes("TEC"));
+        assertEquals(GeneTypeCheck.UNMAPPED_BIOTYPE, EnsemblTypeRules.checkGeneType("TEC", "LNCRNAG"));
     }
 
     @Test

@@ -19,8 +19,10 @@ import org.zfin.sequence.TranscriptDBLink;
 import org.zfin.sequence.gff.Assembly;
 import org.zfin.sequence.load.EnsemblTranscriptFastaReadProcess;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -33,9 +35,15 @@ import static org.zfin.repository.RepositoryFactory.*;
  * Step 6 of the Ensembl load: the transcripts (ENSDARTs) of the genes that carry an ENSDARG after the gene load, as
  * ZDB-TSCRIPT markers, as the 10613 transcript load did: a marker/transcript named by the lower-cased ENSDART, a
  * "gene produces transcript" relationship, an {@code Ensembl_Trans} link with length tied to the assembly, and the
- * attribution. Nothing is ever deleted. A new transcript whose ENSDARG is on a gene the matcher rejected is held
- * ({@code GENE_NOT_LOADED}); an existing one stays where it is and is reported as {@code EXISTING_TRANSCRIPT_GENE_UNLINKED}; one whose type does not fit its gene is listed as {@code TYPE_NOTICE} or
- * {@code TYPE_WARNING} (it loads either way, see {@link EnsemblTypeRules}).
+ * attribution. A new transcript whose ENSDARG is on a gene the matcher rejected is held ({@code GENE_NOT_LOADED}); one whose
+ * type does not fit its gene is listed as {@code TYPE_NOTICE} or {@code TYPE_WARNING} (it loads either way, see {@link EnsemblTypeRules}).
+ *
+ * <p><b>Deleting.</b> An existing transcript whose ENSDARG no longer has its gene is deleted before the new ones are created:
+ * {@code TRANSCRIPT_DELETED_ENSDARG_UNLINKED} (the ENSDARG has no gene this run) or {@code TRANSCRIPT_DELETED_ENSDARG_MOVED} (it
+ * is on another gene now; the transcript is then created on the new gene, with a {@code zdb_replaced_data} row old to new). Only
+ * what the load owns is deleted ({@link EnsemblTranscriptDeletion}); anything else stays and is reported as
+ * {@code TRANSCRIPT_CURATED_NOT_DELETED} with what holds it. The deletions are planned first ({@link #plan}) so that the run can
+ * abort at the deletion cap before anything is written.
  */
 final class EnsemblTranscriptLoader {
 
@@ -45,30 +53,15 @@ final class EnsemblTranscriptLoader {
     static final String TU_GENOTYPE = "ZDB-GENO-990623-3";
     static final String AB_GENOTYPE = "ZDB-GENO-960809-7";
 
-    /** What happens to an ENSDART whose ENSDARG has no gene to load under; {@code row} false means counted only (NO_GENE). */
+    /** What happens to a new ENSDART whose ENSDARG has no loaded, kept or manual gene this run; {@code row} false means counted only (NO_GENE). */
     record Held(String outcome, String gene, String detail, boolean row) {
     }
 
     /**
-     * An ENSDART whose ENSDARG has no loaded, kept or manual gene this run. A new one is held ({@code GENE_NOT_LOADED}, or
-     * {@code NO_GENE} when the matcher never considered the ENSDARG). An existing transcript stays where it is, on the gene it is
-     * still produced by: {@code EXISTING_TRANSCRIPT_GENE_UNLINKED}. This is distinct from {@code TRANSCRIPT_ON_OTHER_GENE}, where the
-     * ENSDARG does have a gene now, a different one.
-     *
-     * @param transcriptExists   the ENSDART already has a transcript marker
-     * @param producedBy         the genes with a gene-produces-transcript relationship to it
-     * @param held               the genes the matcher considered and rejected for the ENSDARG
-     * @param removedLinkNote    the owned link(s) this run removes for the ENSDARG, with the reason, or null
+     * {@code GENE_NOT_LOADED} when the matcher considered the ENSDARG and rejected its gene(s), {@code NO_GENE} when it never did.
+     * (An existing transcript is not decided here: see {@link EnsemblTranscriptDeletion}.)
      */
-    static Held heldOutcome(String ensdarg, boolean transcriptExists, Set<String> producedBy, Set<String> held,
-                            String removedLinkNote, String transcript) {
-        if (transcriptExists && !producedBy.isEmpty()) {
-            String why = removedLinkNote != null ? "its link was removed: " + removedLinkNote
-                    : !held.isEmpty() ? "the matcher rejected " + String.join(" ", held) : "no gene is matched to it";
-            return new Held("EXISTING_TRANSCRIPT_GENE_UNLINKED", String.join(" ", producedBy),
-                    transcript + " is still the transcript of " + String.join(" ", producedBy) + " (relationship and Ensembl_Trans link kept) but "
-                            + ensdarg + " has no gene this run; " + why + " (not changed)", true);
-        }
+    static Held heldOutcome(String ensdarg, Set<String> held) {
         if (held.isEmpty()) {
             return new Held("NO_GENE", "", "", false);
         }
@@ -79,22 +72,8 @@ final class EnsemblTranscriptLoader {
     private EnsemblTranscriptLoader() {
     }
 
-    /**
-     * @param genesByEnsdarg ENSDARG to the genes whose transcripts load (after the gene load)
-     * @param heldGenes      ENSDARG to the genes the matcher considered and rejected
-     * @param removedLinkNotes ENSDARG to the gene(s) whose owned link to it this run removed, with the reason
-     * @param geneTypes      ZFIN marker type by gene ZDB ID
-     * @param symbols        gene symbol by ZDB ID
-     * @param counts         outcome counts (all transcripts, including the ones not listed as rows)
-     */
-    static void load(EnsemblDatabase.AssemblyInfo assembly, String attributionPub,
-                     EnsemblTranscriptFastaFile fasta, Map<String, Set<String>> genesByEnsdarg,
-                     Map<String, Set<String>> heldGenes, Map<String, String> removedLinkNotes, Map<String, String> geneTypes, Map<String, String> symbols,
-                     Map<String, String> biotypeOverrides, List<EnsemblReportRow> report, Map<String, Integer> counts,
-                     Map<String, Integer> unmappedBiotypes) {
-        Session session = HibernateUtil.currentSession();
-        String asm = assembly.code();
-        Map<String, String> typeNameById = new HashMap<>();
+    /** ZFIN transcript type ID by Ensembl biotype; {@code typeNameById} is filled with the type names by ID. */
+    private static Map<String, Long> biotypeTypeIds(Map<String, String> biotypeOverrides, Map<String, String> typeNameById) {
         Map<String, Long> typeIds = new HashMap<>();
         for (TranscriptType type : getMarkerRepository().getAllTranscriptTypes()) {
             typeNameById.put(String.valueOf(type.getId()), type.getType().toString());
@@ -115,6 +94,57 @@ final class EnsemblTranscriptLoader {
             }
             biotypeTypeIds.put(biotype, id);
         });
+        return biotypeTypeIds;
+    }
+
+    /**
+     * The existing transcripts whose ENSDARG has no gene this run (UNLINKED) or another gene (MOVED), judged by the guard of
+     * {@link EnsemblTranscriptDeletion}. Reads only; {@link #load} carries the plan out.
+     */
+    static EnsemblTranscriptDeletion.Plan plan(EnsemblDatabase.AssemblyInfo assembly, String attributionPub,
+                                               EnsemblTranscriptFastaFile fasta, Map<String, Set<String>> genesByEnsdarg,
+                                               Map<String, String> biotypeOverrides) {
+        Session session = HibernateUtil.currentSession();
+        Map<String, Long> biotypeTypeIds = biotypeTypeIds(biotypeOverrides, new HashMap<>());
+        Map<String, String> transcriptByEnsdart = getMarkerRepository().getTranscriptIdsByEnsdart();
+        Map<String, Set<String>> genesOfTranscript = getMarkerRepository().getGeneIdsByTranscriptId();
+        List<EnsemblTranscriptDeletion.Candidate> candidates = new ArrayList<>();
+        for (EnsemblTranscriptFastaFile.Entry e : fasta.entries()) {
+            String transcript = transcriptByEnsdart.get(e.ensdart());
+            Set<String> producedBy = transcript == null ? Set.of() : genesOfTranscript.getOrDefault(transcript, Set.of());
+            if (producedBy.isEmpty()) {
+                continue;
+            }
+            Set<String> genes = genesByEnsdarg.getOrDefault(e.ensdarg(), Set.of());
+            if (genes.isEmpty()) {
+                candidates.add(new EnsemblTranscriptDeletion.Candidate(e.ensdarg(), e.ensdart(), transcript,
+                        EnsemblTranscriptDeletion.Kind.UNLINKED, producedBy, null));
+            } else if (genes.size() == 1 && biotypeTypeIds.containsKey(e.biotype()) && !producedBy.contains(genes.iterator().next())) {
+                candidates.add(new EnsemblTranscriptDeletion.Candidate(e.ensdarg(), e.ensdart(), transcript,
+                        EnsemblTranscriptDeletion.Kind.MOVED, producedBy, genes.iterator().next()));
+            }
+        }
+        return EnsemblTranscriptDeletion.plan(session, assembly.id(), EnsemblTranscriptDeletion.loadPublications(attributionPub), candidates);
+    }
+
+    /**
+     * @param genesByEnsdarg ENSDARG to the genes whose transcripts load (after the gene load)
+     * @param heldGenes      ENSDARG to the genes the matcher considered and rejected
+     * @param removedLinkNotes ENSDARG to the gene(s) whose owned link to it this run removed, with the reason
+     * @param geneTypes      ZFIN marker type by gene ZDB ID
+     * @param symbols        gene symbol by ZDB ID
+     * @param plan           the deletions {@link #plan} decided; carried out first
+     * @param counts         outcome counts (all transcripts, including the ones not listed as rows)
+     */
+    static void load(EnsemblDatabase.AssemblyInfo assembly, String attributionPub,
+                     EnsemblTranscriptFastaFile fasta, Map<String, Set<String>> genesByEnsdarg,
+                     Map<String, Set<String>> heldGenes, Map<String, String> removedLinkNotes, Map<String, String> geneTypes, Map<String, String> symbols,
+                     Map<String, String> biotypeOverrides, List<EnsemblReportRow> report, Map<String, Integer> counts,
+                     Map<String, Integer> unmappedBiotypes, EnsemblTranscriptDeletion.Plan plan) {
+        Session session = HibernateUtil.currentSession();
+        String asm = assembly.code();
+        Map<String, String> typeNameById = new HashMap<>();
+        Map<String, Long> biotypeTypeIds = biotypeTypeIds(biotypeOverrides, typeNameById);
         // the reference database and the annotation method are looked up by name: their IDs differ between databases
         ReferenceDatabase transcriptDatabase = exactlyOne("Zebrafish Ensembl_Trans RNA reference database", () -> getSequenceRepository().getReferenceDatabase(
                 ForeignDB.AvailableName.ENSEMBL_TRANS, ForeignDBDataType.DataType.RNA, ForeignDBDataType.SuperType.SEQUENCE, Species.Type.ZEBRAFISH));
@@ -124,6 +154,16 @@ final class EnsemblTranscriptLoader {
         }
         VocabularyTerm annotationMethod = exactlyOne("transcript annotation method '" + ANNOTATION_METHOD + "'",
                 () -> new VocabularyService().getVocabularyTerm("transcript annotation method", ANNOTATION_METHOD));
+
+        // deletions first: the maps below are read afterwards, so a deleted transcript is simply gone from them, and a moved
+        // ENSDARG gets a new transcript on its new gene in the loop
+        Map<String, EnsemblTranscriptDeletion.Decision> decided = new HashMap<>();
+        plan.decisions().forEach(d -> decided.put(d.candidate().ensdart(), d));
+        EnsemblTranscriptDeletion.delete(session, plan);
+        if (plan.keptForOtherAssembly() > 0) {
+            counts.merge("TRANSCRIPT_KEPT_FOR_OTHER_ASSEMBLY", plan.keptForOtherAssembly(), Integer::sum);
+        }
+        Map<String, String[]> replaced = new LinkedHashMap<>();   // old transcript -> {new transcript, old name}
 
         Map<String, String> transcriptByEnsdart = getMarkerRepository().getTranscriptIdsByEnsdart();
         Map<String, String> dblinkByTranscript = getSequenceRepository().getDBLinkIdsByLinkedRecordId(transcriptDatabase);
@@ -142,9 +182,26 @@ final class EnsemblTranscriptLoader {
         for (EnsemblTranscriptFastaFile.Entry e : fasta.entries()) {
             Set<String> genes = genesByEnsdarg.getOrDefault(e.ensdarg(), Set.of());
             if (genes.isEmpty()) {
-                String existing = transcriptByEnsdart.get(e.ensdart());
-                Held h = heldOutcome(e.ensdarg(), existing != null, existing == null ? Set.of() : genesOfTranscript.getOrDefault(existing, Set.of()),
-                        heldGenes.getOrDefault(e.ensdarg(), Set.of()), removedLinkNotes.get(e.ensdarg()), existing);
+                EnsemblTranscriptDeletion.Decision d = decided.get(e.ensdart());
+                if (d != null) {
+                    String why = removedLinkNotes.get(e.ensdarg()) != null ? "its link was removed: " + removedLinkNotes.get(e.ensdarg())
+                            : !heldGenes.getOrDefault(e.ensdarg(), Set.of()).isEmpty()
+                            ? "the matcher rejected " + String.join(" ", heldGenes.get(e.ensdarg())) : "no gene is matched to it";
+                    String genesOf = String.join(" ", d.candidate().producedBy());
+                    String symbol = symbols.getOrDefault(d.candidate().producedBy().iterator().next(), "");
+                    if (d.deletable()) {
+                        count(counts, "TRANSCRIPT_DELETED_ENSDARG_UNLINKED");
+                        report.add(new EnsemblReportRow(asm, "transcript", "TRANSCRIPT_DELETED_ENSDARG_UNLINKED", genesOf, symbol, e.ensdarg(), e.ensdart(),
+                                d.candidate().transcript() + " (of " + genesOf + ") deleted: " + e.ensdarg() + " has no gene this run; " + why));
+                    } else {
+                        count(counts, "TRANSCRIPT_CURATED_NOT_DELETED");
+                        report.add(new EnsemblReportRow(asm, "transcript", "TRANSCRIPT_CURATED_NOT_DELETED", genesOf, symbol, e.ensdarg(), e.ensdart(),
+                                d.candidate().transcript() + " (of " + genesOf + ") kept although " + e.ensdarg() + " has no gene this run (" + why
+                                        + "): " + String.join("; ", d.holds())));
+                    }
+                    continue;
+                }
+                Held h = heldOutcome(e.ensdarg(), heldGenes.getOrDefault(e.ensdarg(), Set.of()));
                 count(counts, h.outcome());
                 if (h.row()) {
                     report.add(new EnsemblReportRow(asm, "transcript", h.outcome(), h.gene(), symbols.getOrDefault(h.gene().split(" ")[0], ""),
@@ -165,6 +222,14 @@ final class EnsemblTranscriptLoader {
                 count(counts, "UNMAPPED_BIOTYPE");
                 report.add(new EnsemblReportRow(asm, "transcript", "UNMAPPED_BIOTYPE", gene, symbols.getOrDefault(gene, ""), e.ensdarg(), e.ensdart(),
                         "biotype " + e.biotype() + " has no ZFIN transcript type"));
+                continue;
+            }
+            EnsemblTranscriptDeletion.Decision moved = decided.get(e.ensdart());
+            if (moved != null && !moved.deletable()) {
+                count(counts, "TRANSCRIPT_CURATED_NOT_DELETED");
+                report.add(new EnsemblReportRow(asm, "transcript", "TRANSCRIPT_CURATED_NOT_DELETED", gene, symbols.getOrDefault(gene, ""), e.ensdarg(), e.ensdart(),
+                        moved.candidate().transcript() + " kept on " + String.join(" ", moved.candidate().producedBy()) + " although " + e.ensdarg()
+                                + " is now on " + gene + " (nothing created on " + gene + "): " + String.join("; ", moved.holds())));
                 continue;
             }
             String name = e.ensdart().toLowerCase();
@@ -230,12 +295,12 @@ final class EnsemblTranscriptLoader {
             if (!outcome.equals("TRANSCRIPT_ALREADY_LOADED")) {
                 report.add(new EnsemblReportRow(asm, "transcript", outcome, gene, symbols.getOrDefault(gene, ""), e.ensdarg(), e.ensdart(), transcript));
             }
-            // an existing transcript keeps the gene it was created under, even if its ENSDARG now belongs to another gene
-            Set<String> producedBy = created ? Set.of() : genesOfTranscript.getOrDefault(transcript, Set.of());
-            if (!producedBy.isEmpty() && !producedBy.contains(gene)) {
-                count(counts, "TRANSCRIPT_ON_OTHER_GENE");
-                report.add(new EnsemblReportRow(asm, "transcript", "TRANSCRIPT_ON_OTHER_GENE", gene, symbols.getOrDefault(gene, ""), e.ensdarg(), e.ensdart(),
-                        transcript + " is still the transcript of " + String.join(" ", producedBy) + "; " + e.ensdarg() + " is now on " + gene + " (not changed)"));
+            if (moved != null && created) {
+                replaced.put(moved.candidate().transcript(), new String[]{transcript, name});
+                count(counts, "TRANSCRIPT_DELETED_ENSDARG_MOVED");
+                report.add(new EnsemblReportRow(asm, "transcript", "TRANSCRIPT_DELETED_ENSDARG_MOVED", gene, symbols.getOrDefault(gene, ""), e.ensdarg(), e.ensdart(),
+                        moved.candidate().transcript() + " (of " + String.join(" ", moved.candidate().producedBy()) + ") deleted: " + e.ensdarg()
+                                + " is now on " + gene + "; created " + transcript + " on " + gene + " (zdb_replaced_data " + moved.candidate().transcript() + " -> " + transcript + ")"));
             }
             String transcriptType = typeNameByTranscript.getOrDefault(transcript, "");
             TranscriptType.Type type = TranscriptType.Type.getTranscriptType(transcriptType);
@@ -253,6 +318,7 @@ final class EnsemblTranscriptLoader {
             }
         }
         pending.write(session);
+        EnsemblTranscriptDeletion.recordReplaced(session, replaced);
         Set<String> inFile = new HashSet<>();
         fasta.entries().forEach(e -> inFile.add(e.ensdart()));
         onAssembly.forEach((ensdart, transcript) -> {

@@ -35,7 +35,7 @@ import java.util.zip.GZIPInputStream;
  * <p>Steps, per run: (0) the release check ({@link EnsemblReleaseCheck}) against Ensembl's {@code species.json};
  * (1) download of {@code xref.tsv.gz} and {@code cdna.fa.bgz} of each assembly, checked against the folder's
  * {@code md5sum.txt}; (2) reading; (3, 4) the ZFIN side and the matcher ({@link EnsemblGeneMatcher}); (5) gene links
- * ({@link EnsemblGeneLoader}), stopped by the removal cap; (6) transcripts ({@link EnsemblTranscriptLoader});
+ * ({@link EnsemblGeneLoader}), stopped by the removal cap; (6) transcripts ({@link EnsemblTranscriptLoader}): the ones left on a gene that lost the ENSDARG are deleted first, stopped by the transcript deletion cap;
  * (7) the reports ({@link EnsemblLoadReport}) and {@code ensembl_load_gene_result}; (8) the record in
  * {@code load_file_log}. Each assembly is one transaction; {@code DRY_RUN} rolls it back.
  *
@@ -43,7 +43,8 @@ import java.util.zip.GZIPInputStream;
  * <ul>
  *   <li>{@code DRY_RUN}: anything but {@code false} reports and writes nothing (default).</li>
  *   <li>{@code MAX_REMOVALS}: percent of the load's own links per assembly; removals at or above it abort and roll
- *   back that assembly. Default 10.</li>
+ *   back that assembly. Default 10. The same percentage caps the transcripts the load deletes (deleted load-owned
+ *   transcripts of the assembly over all of its load-owned transcripts), counted separately.</li>
  *   <li>{@code RUN_MODE}: {@code EVERY_RUN} (default) matches every run and downloads only when needed;
  *   {@code ON_NEW_RELEASE} does nothing unless an assembly has a release not yet processed.</li>
  *   <li>{@code ASSEMBLY}: optional, one assembly (GRCz12ab or z12ab).</li>
@@ -322,14 +323,26 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
                     result.removals().size(), result.removalPercent(), result.ownedLinks(), maxRemovals);
             return;
         }
-        run.counts = EnsemblGeneLoader.apply(assembly, pubs, result);
-
-        // step 6: transcripts of the genes that carry an ENSDARG, held where the matcher rejected the gene
+        // the transcripts of the genes that carry an ENSDARG (the matcher's result; the gene load does not change it)
         Map<String, Set<String>> loaded = new TreeMap<>();
         for (String pair : result.transcriptPairs()) {
             String[] p = pair.split("\\|");
             loaded.computeIfAbsent(p[0], k -> new TreeSet<>()).add(p[1]);
         }
+        // the deletions of transcripts left on a gene that lost the ENSDARG are planned before anything is written, so that
+        // the transcript cap can stop the assembly like the link cap
+        EnsemblTranscriptDeletion.Plan plan = EnsemblTranscriptLoader.plan(assembly, pubs.attribution(), fasta, loaded, biotypeOverrides);
+        run.transcriptDeletions = plan.deletions();
+        run.ownedTranscripts = plan.ownedTranscripts();
+        if (plan.exceedsCap(maxRemovals)) {
+            run.status = "ABORTED_CAP";
+            run.note = String.format("%d transcript deletions = %.2f%% of %d load-owned transcripts, at or above MAX_REMOVALS %d%%. Rolled back; nothing was written for this assembly.",
+                    plan.deletions(), plan.percent(), plan.ownedTranscripts(), maxRemovals);
+            return;
+        }
+        run.counts = EnsemblGeneLoader.apply(assembly, pubs, result);
+
+        // step 6: transcripts of the genes that carry an ENSDARG, held where the matcher rejected the gene
         Map<String, Set<String>> held = new TreeMap<>();
         for (PairResult p : result.pairs()) {
             if (!loaded.containsKey(p.ensdarg())) {
@@ -348,7 +361,7 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
             symbols.put(k, g.symbol());
         });
         EnsemblTranscriptLoader.load(assembly, pubs.attribution(), fasta, loaded, held, removedNotes, types, symbols, biotypeOverrides,
-                run.rows, run.transcriptCounts, unmappedBiotypes);
+                run.rows, run.transcriptCounts, unmappedBiotypes, plan);
         run.geneResultRows = EnsemblResultWriter.write(assembly, input, result, xref);
         if (!dryRun) {
             record(assembly, check, xrefFile, run.assembly + " xref", check.release().xrefPath());
