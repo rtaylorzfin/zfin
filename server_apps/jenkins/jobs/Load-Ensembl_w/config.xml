@@ -60,6 +60,12 @@ DRY_RUN is on by default: it reports and writes nothing. Read ensembl_load_summa
                     <trim>true</trim>
                 </hudson.model.StringParameterDefinition>
                 <hudson.model.StringParameterDefinition>
+                    <name>ENSEMBL_BASE_URL</name>
+                    <description>Optional. Fetch the Ensembl files from here instead of https://ftp.ebi.ac.uk/pub/ensemblorganisms/, keeping the rest of the path. Runs are still recorded against the https load_file. Applies to species.json, md5sum.txt and the FASTA and xref files (not NCBI's gene2ensembl). Examples: file:///opt/zfin/.../ensembl-mirror/ (files copied onto the VM in the same folder layout) or http://ftp.ebi.ac.uk/pub/ensemblorganisms/ (a workaround when https is blocked; http is unencrypted). Leave blank to download from Ensembl.</description>
+                    <defaultValue></defaultValue>
+                    <trim>true</trim>
+                </hudson.model.StringParameterDefinition>
+                <hudson.model.StringParameterDefinition>
                     <name>GENE2ENSEMBL_FILE</name>
                     <description>Optional: an already extracted gene2ensembl file. Blank = download NCBI's.</description>
                     <defaultValue></defaultValue>

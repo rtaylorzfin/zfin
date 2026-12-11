@@ -54,6 +54,10 @@ import java.util.zip.GZIPInputStream;
  *   overrides it). A developer copies the two files there by hand; the job fails at startup unless both exist with the
  *   expected md5 ({@link #HISTORY_MD5}, {@link #MAPPING_MD5}).</li>
  *   <li>{@code DOWNLOAD_DIR}: where Ensembl's files are kept between runs.</li>
+ *   <li>{@code ENSEMBL_BASE_URL}: optional; fetch Ensembl's files (species.json, md5sum.txt, the cDNA FASTA and the xref
+ *   file) from here instead of {@value EnsemblSpeciesManifest#BASE_URL}, keeping the rest of the path, e.g.
+ *   {@code file:///path/to/mirror/} or {@code http://ftp.ebi.ac.uk/pub/ensemblorganisms/}. The run is still recorded
+ *   against the https load_file. NCBI's gene2ensembl is not affected.</li>
  *   <li>{@code GENE2ENSEMBL_FILE}: optional, an already extracted gene2ensembl (else NCBI's is downloaded).</li>
  *   <li>{@code ENSEMBL_SPECIES_JSON}: optional, a local species.json for the release check (else the live one).</li>
  * </ul>
@@ -81,9 +85,10 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
     private final Path gene2ensemblFile;
     private final Path speciesJson;
     private final Path outputDirectory;
+    private final String fetchBase;
 
     EnsemblLoadTask(boolean dryRun, int maxRemovals, RunMode runMode, String assemblyFilter, Map<String, String> biotypeOverrides,
-                    Path frozenDir, Path downloadDir, Path gene2ensemblFile, Path speciesJson, Path outputDirectory) {
+                    Path frozenDir, Path downloadDir, Path gene2ensemblFile, Path speciesJson, Path outputDirectory, String ensemblBaseUrl) {
         this.dryRun = dryRun;
         this.maxRemovals = maxRemovals;
         this.runMode = runMode;
@@ -94,6 +99,7 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
         this.gene2ensemblFile = gene2ensemblFile;
         this.speciesJson = speciesJson;
         this.outputDirectory = outputDirectory;
+        this.fetchBase = ensemblBaseUrl;
     }
 
     public static void main(String[] args) throws IOException {
@@ -114,14 +120,14 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
             mode = null;
             fail("RUN_MODE must be EVERY_RUN or ON_NEW_RELEASE");
         }
-        new EnsemblLoadTask(true, 10, RunMode.EVERY_RUN, "", Map.of(), Paths.get("."), Paths.get("."), null, null, Paths.get(".")).initAll();
+        new EnsemblLoadTask(true, 10, RunMode.EVERY_RUN, "", Map.of(), Paths.get("."), Paths.get("."), null, null, Paths.get("."), "").initAll();
         Path out = Paths.get(".").toAbsolutePath().normalize();
         EnsemblLoadTask task = new EnsemblLoadTask(!"false".equalsIgnoreCase(env("DRY_RUN")), max, mode, env("ASSEMBLY"),
                 parseOverrides(env("BIOTYPE_OVERRIDES")),
                 Paths.get(env("ENSEMBL_FROZEN_INPUT_DIR").isEmpty() ? ZfinPropertiesEnum.ENSEMBL_FROZEN_INPUT_DIR.value() : env("ENSEMBL_FROZEN_INPUT_DIR")),
                 env("DOWNLOAD_DIR").isEmpty() ? out.resolve("ensembl_downloads") : Paths.get(env("DOWNLOAD_DIR")),
                 env("GENE2ENSEMBL_FILE").isEmpty() ? null : Paths.get(env("GENE2ENSEMBL_FILE")),
-                env("ENSEMBL_SPECIES_JSON").isEmpty() ? null : Paths.get(env("ENSEMBL_SPECIES_JSON")), out);
+                env("ENSEMBL_SPECIES_JSON").isEmpty() ? null : Paths.get(env("ENSEMBL_SPECIES_JSON")), out, env("ENSEMBL_BASE_URL"));
         boolean ok = task.run();
         System.exit(ok ? 0 : 1);
     }
@@ -377,7 +383,9 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
                 return EnsemblSpeciesManifest.read(in);
             }
         }
-        try (InputStream in = new ResumingHttpStream(EnsemblSpeciesManifest.SPECIES_URL)) {
+        String speciesUrl = fetchUrl("species.json");
+        log.info("Reading " + speciesUrl);
+        try (InputStream in = new ResumingHttpStream(speciesUrl)) {
             return EnsemblSpeciesManifest.read(in);   // stops after the Danio_rerio entry; the rest is never read
         }
     }
@@ -399,7 +407,13 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
         }
 
         private void open() throws IOException {
-            conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
+            java.net.URLConnection opened = URI.create(url).toURL().openConnection();
+            if (!(opened instanceof HttpURLConnection)) {   // a file: mirror (ENSEMBL_BASE_URL) has nothing to resume
+                in = opened.getInputStream();
+                length = -2;
+                return;
+            }
+            conn = (HttpURLConnection) opened;
             conn.setConnectTimeout(60000);
             conn.setReadTimeout(120000);
             if (position > 0) {
@@ -433,6 +447,9 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
                         return -1;
                     }
                 } catch (IOException e) {
+                    if (length == -2) {
+                        throw e;   // a file: stream cannot be resumed
+                    }
                     // fall through to reconnect
                 }
                 if (++failures > 20) {
@@ -462,8 +479,31 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
         }
     }
 
+    /** The Ensembl URL of a file: what the run is recorded against, whatever {@code ENSEMBL_BASE_URL} says. */
     private static String base(String relativePath) {
         return EnsemblSpeciesManifest.BASE_URL + relativePath;
+    }
+
+    /** Where a file is fetched from: {@link #base} with the EBI base replaced by {@code ENSEMBL_BASE_URL}, if one is set. */
+    String fetchUrl(String relativePath) {
+        return rewrite(base(relativePath), fetchBase);
+    }
+
+    /**
+     * {@code url} (an address under {@link EnsemblSpeciesManifest#BASE_URL}) with that base replaced by {@code base}
+     * (a trailing slash is optional); {@code url} itself when {@code base} is blank. With a base set, a url that is
+     * not under the EBI base is an error.
+     */
+    static String rewrite(String url, String base) {
+        if (base == null || base.isBlank()) {
+            return url;
+        }
+        if (!url.startsWith(EnsemblSpeciesManifest.BASE_URL)) {
+            throw new IllegalStateException("ENSEMBL_BASE_URL is set, but " + url + " does not start with "
+                    + EnsemblSpeciesManifest.BASE_URL + ", so it cannot be rewritten");
+        }
+        String trimmed = base.trim();
+        return (trimmed.endsWith("/") ? trimmed : trimmed + "/") + url.substring(EnsemblSpeciesManifest.BASE_URL.length());
     }
 
     /** The file in the download directory, fetched and md5-checked against the release folder's md5sum.txt if it is not already there. */
@@ -473,8 +513,9 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
         if (Files.isRegularFile(local) && md5(local).equals(expected)) {
             return local;
         }
-        log.info("Downloading " + base(relativePath));
-        new DownloadService().downloadFileIfChanged(local.toFile(), new URL(base(relativePath)));
+        String url = fetchUrl(relativePath);
+        log.info(url.equals(base(relativePath)) ? "Downloading " + url : "Downloading " + url + " (for " + base(relativePath) + ")");
+        new DownloadService().downloadFileIfChanged(local.toFile(), new URL(url));
         String got = md5(local);
         if (!got.equals(expected)) {
             throw new IOException(local + ": md5 " + got + " is not the " + expected + " in " + base(c.release().folder()) + "md5sum.txt");
@@ -483,7 +524,8 @@ public class EnsemblLoadTask extends AbstractScriptWrapper {
     }
 
     private String expectedMd5(EnsemblSpeciesManifest.Release release, String name) throws IOException {
-        URL url = new URL(base(release.folder() + "md5sum.txt"));
+        URL url = new URL(fetchUrl(release.folder() + "md5sum.txt"));
+        log.info("Reading " + url);
         try (var in = url.openStream()) {
             for (String line : new String(in.readAllBytes()).split("\n")) {
                 String[] parts = line.trim().split("\\s+");
