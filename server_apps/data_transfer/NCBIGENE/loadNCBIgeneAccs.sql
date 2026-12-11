@@ -280,7 +280,7 @@ SELECT d.dblink_zdb_id, l.mapped_zdb_gene_id, l.ncbi_accession, l.fdbcont_zdb_id
  WHERE d.dblink_zdb_id IN (SELECT delete_dblink_zdb_id FROM ncbi_gene_delete)
    AND NOT EXISTS (SELECT 1 FROM record_attribution ra
                     WHERE ra.recattrib_data_zdb_id = d.dblink_zdb_id
-                      AND ra.recattrib_source_zdb_id NOT IN ('ZDB-PUB-020723-3', 'ZDB-PUB-230516-87'));
+                      AND ra.recattrib_source_zdb_id NOT IN (SELECT pub_zdb_id FROM ncbi_load_pub WHERE load_managed));
 create index keep_id_index on ncbi_gene_keep (dblink_zdb_id);
 
 UPDATE ncbi_gene_load l
@@ -309,7 +309,7 @@ SELECT DISTINCT d.dblink_zdb_id, l.load_pub_zdb_id
    AND d.dblink_zdb_id NOT IN (SELECT delete_dblink_zdb_id FROM ncbi_gene_delete)
    AND EXISTS (SELECT 1 FROM record_attribution ra
                 WHERE ra.recattrib_data_zdb_id = d.dblink_zdb_id
-                  AND ra.recattrib_source_zdb_id NOT IN ('ZDB-PUB-020723-3', 'ZDB-PUB-230516-87'));
+                  AND ra.recattrib_source_zdb_id NOT IN (SELECT pub_zdb_id FROM ncbi_load_pub WHERE load_managed));
 
 select count(*) as curatedLinksConfirmed from ncbi_gene_curated_confirmed;
 
@@ -342,15 +342,15 @@ delete from zdb_active_data where zactvd_zdb_id in (select * from ncbi_gene_dele
 --!echo 'Delete from record_attribution table for those manually curated records but attributed to load publication'
 -- Load-pub attributions on surviving GenBank / GenPept links that this load did not confirm are stale. Ones it did
 -- confirm (ncbi_gene_curated_confirmed) are left alone, so they are not deleted and re-added every week.
--- ZDB-PUB-230516-87, which the confirm step can also add, is only removed from links that carry a curator
--- attribution, so a load-only link never loses its only attribution.
+-- The other load-managed pubs (ncbi_load_pub), which the confirm step can also add, are only removed from links
+-- that carry a curator attribution, so a load-only link never loses its only attribution.
 
 delete from record_attribution ra
  where (ra.recattrib_source_zdb_id = 'ZDB-PUB-020723-3'
-        or (ra.recattrib_source_zdb_id = 'ZDB-PUB-230516-87'
+        or (ra.recattrib_source_zdb_id in (select pub_zdb_id from ncbi_load_pub where load_managed)
             and exists (select 'x' from record_attribution cur
                          where cur.recattrib_data_zdb_id = ra.recattrib_data_zdb_id
-                           and cur.recattrib_source_zdb_id not in ('ZDB-PUB-020723-3', 'ZDB-PUB-230516-87'))))
+                           and cur.recattrib_source_zdb_id not in (select pub_zdb_id from ncbi_load_pub where load_managed))))
    and exists (select 'x' from db_link
                 where ra.recattrib_data_zdb_id = dblink_zdb_id 
                   and (dblink_linked_recid like 'ZDB-GENE%' or dblink_linked_recid like '%RNAG%')
@@ -409,7 +409,7 @@ delete from record_attribution r
  using ncbi_gene_load l
   join ncbi_gene_keep k on k.dblink_zdb_id = l.zdb_id
  where r.recattrib_data_zdb_id = l.zdb_id
-   and r.recattrib_source_zdb_id in ('ZDB-PUB-020723-3', 'ZDB-PUB-230516-87')
+   and r.recattrib_source_zdb_id in (select pub_zdb_id from ncbi_load_pub where load_managed)
    and r.recattrib_source_zdb_id <> l.load_pub_zdb_id;
 
 -- Curated links this load confirms: add the load pub, keeping the curator attribution.
