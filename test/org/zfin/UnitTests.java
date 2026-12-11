@@ -60,6 +60,7 @@ import org.zfin.report.LegacyReportAdapterTest;
 import org.zfin.sequence.load.LoadActionReportAdapterTest;
 import org.zfin.uniprot.UniProtLoadNonCurrentAccessionsTest;
 import org.zfin.uniprot.UniProtReportAdapterTest;
+import org.zfin.uniprot.secondary.ActionSizeThresholdTest;
 import org.zfin.uniprot.secondary.InterproRenameActionCreatorTest;
 import org.zfin.uniprot.secondary.UniProtSecondaryReportAdapterTest;
 import org.zfin.properties.ZfinPropertiesTest;
@@ -97,6 +98,7 @@ import org.zfin.util.*;
         LoadActionReportAdapterTest.class,
         UniProtLoadNonCurrentAccessionsTest.class,
         UniProtReportAdapterTest.class,
+        ActionSizeThresholdTest.class,
         InterproRenameActionCreatorTest.class,
         UniProtSecondaryReportAdapterTest.class,
         GafErrorSummaryTest.class,
