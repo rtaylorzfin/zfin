@@ -30,6 +30,7 @@ import java.util.regex.Pattern;
  * table's sorted per-row hashes and rows. Layout under the output directory:
  * <pre>
  * summary.csv
+ * mode.txt                                 same-db or across-databases: how the churn columns were resolved
  * hashes/&lt;schema&gt;.&lt;table&gt;.md5        sorted per-row hashes
  * hashes/&lt;schema&gt;.&lt;table&gt;.real.md5   same over the meaningful columns (tables with churn columns only)
  * rows/&lt;schema&gt;.&lt;table&gt;.rows.tsv      header, then real hash + every column, COPY text format
@@ -42,6 +43,10 @@ public class SnapshotRunner {
     public static final String SUMMARY = "summary.csv";
     public static final String HASHES = "hashes";
     public static final String ROWS = "rows";
+    /** Small file next to summary.csv naming the churn mode the excluded sets were resolved in. */
+    public static final String MODE_FILE = "mode.txt";
+    public static final String MODE_SAME_DB = "same-db";
+    public static final String MODE_ACROSS_DATABASES = "across-databases";
     /** How both tools write CSV: comma, quote only when needed, "\n" line ends (Commons CSV defaults to "\r\n"). */
     static final CSVFormat CSV_FORMAT = CSVFormat.DEFAULT.builder()
             .setQuoteMode(QuoteMode.MINIMAL)
@@ -60,6 +65,7 @@ public class SnapshotRunner {
         public boolean rows;
         public boolean force;
         public Path registry;
+        public boolean acrossDatabases;
 
         /** Build from parsed flags (and their env fallbacks). Throws UsageException. */
         public static Options from(CliArgs a) {
@@ -87,6 +93,7 @@ public class SnapshotRunner {
             o.rows = a.has("with-rows");
             o.hashes = a.has("with-hashes") || o.rows;   // rows are keyed by hash
             o.force = a.has("force");
+            o.acrossDatabases = a.has("across-databases");
             String reg = a.get("registry");
             o.registry = reg == null ? null : Path.of(reg);
             return o;
@@ -111,6 +118,12 @@ public class SnapshotRunner {
         String quoted() {
             return ident(schema) + "." + ident(table);
         }
+    }
+
+    /** The churn mode a snapshot was taken in; snapshots from before the mode existed are same-db. */
+    static String readMode(Path dir) throws IOException {
+        Path f = dir.resolve(MODE_FILE);
+        return Files.isRegularFile(f) ? new String(Files.readAllBytes(f), StandardCharsets.UTF_8).trim() : MODE_SAME_DB;
     }
 
     static String ident(String s) {
@@ -161,10 +174,12 @@ public class SnapshotRunner {
                 throw new UsageException("--tables: no such table: " + t);
             }
         }
-        ChurnRules rules = ChurnColumns.loadRegistry(opt.registry);
+        ChurnRules rules = ChurnColumns.loadRegistry(opt.registry).acrossDatabases(opt.acrossDatabases);
         Map<String, ChurnRules.TableColumns> cols = ChurnColumns.resolve(conn, opt.schemas, opt.tables, rules);
 
         out.println("Snapshotting " + tables.size() + " tables to " + opt.outdir);
+        Files.write(opt.outdir.resolve(MODE_FILE),
+                ((opt.acrossDatabases ? MODE_ACROSS_DATABASES : MODE_SAME_DB) + "\n").getBytes(StandardCharsets.UTF_8));
         Path tmp = opt.outdir.resolve(SUMMARY + ".tmp");
         try (CSVPrinter printer = new CSVPrinter(Files.newBufferedWriter(tmp, StandardCharsets.UTF_8), CSV_FORMAT)) {
             printer.printRecord((Object[]) SUMMARY_HEADER.split(","));

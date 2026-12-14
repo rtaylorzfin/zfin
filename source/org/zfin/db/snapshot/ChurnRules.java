@@ -21,8 +21,11 @@ import java.util.regex.Pattern;
  * <li>a single-column integer primary key, whatever its name;</li>
  * <li>anything the registry lists as {@code exclude} for the table.</li>
  * </ul>
- * Registry lines: {@code <schema.table> exclude|include col1,col2}, whitespace
+ * Registry lines: {@code <schema.table> exclude|include|same-db col1,col2}, whitespace
  * separated, {@code #} comments. Later lines override earlier ones for the same column.
+ * {@code same-db} is {@code include} when the two snapshots come from one database and
+ * {@code exclude} when they come from two ({@link #acrossDatabases(boolean)}): for ids that
+ * are stable across reruns of one database but assigned afresh in each independent load.
  */
 public class ChurnRules {
 
@@ -30,7 +33,19 @@ public class ChurnRules {
     private static final Pattern INT_TYPE = Pattern.compile("^(integer|bigint|smallint).*");
     private static final Pattern ID_NAME = Pattern.compile("(^id$|_id$)");
 
+    /** Registry line kinds. */
+    public static final String EXCLUDE = "exclude";
+    public static final String INCLUDE = "include";
+    public static final String SAME_DB = "same-db";
+
     private final Map<String, String> directives = new HashMap<>();
+    private boolean acrossDatabases;
+
+    /** Resolve {@code same-db} lines for a comparison between two databases (true) or within one (false, default). */
+    public ChurnRules acrossDatabases(boolean across) {
+        this.acrossDatabases = across;
+        return this;
+    }
 
     public static ChurnRules empty() {
         return new ChurnRules();
@@ -53,6 +68,9 @@ public class ChurnRules {
             if (f.length < 3) {
                 continue;
             }
+            if (!f[1].equals(EXCLUDE) && !f[1].equals(INCLUDE) && !f[1].equals(SAME_DB)) {
+                throw new UsageException("registry: unknown line type '" + f[1] + "' (expected exclude, include or same-db): " + line);
+            }
             for (String col : f[2].split(",")) {
                 if (!col.isEmpty()) {
                     rules.directives.put(f[0] + "|" + col, f[1]);
@@ -62,7 +80,7 @@ public class ChurnRules {
         return rules;
     }
 
-    /** "exclude", "include" or null. */
+    /** "exclude", "include", "same-db" or null. */
     public String directive(String schemaTable, String column) {
         return directives.get(schemaTable + "|" + column);
     }
@@ -74,10 +92,10 @@ public class ChurnRules {
                 || (isInt && ID_NAME.matcher(column).find())
                 || (isInt && solePrimaryKey);
         String d = directive(schemaTable, column);
-        if ("exclude".equals(d)) {
+        if (EXCLUDE.equals(d) || (SAME_DB.equals(d) && acrossDatabases)) {
             ex = true;
         }
-        if ("include".equals(d)) {
+        if (INCLUDE.equals(d) || (SAME_DB.equals(d) && !acrossDatabases)) {
             ex = false;
         }
         return ex;

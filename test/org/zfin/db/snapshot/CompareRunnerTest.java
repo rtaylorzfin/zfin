@@ -171,6 +171,36 @@ public class CompareRunnerTest {
     }
 
     @Test
+    public void snapshotsTakenInDifferentModesAreRefusedAndNothingIsWritten() throws IOException {
+        Path b = snapshot("b", "public,t,1,x,,x\n");
+        Path a = snapshot("a", "public,t,1,x,,x\n");
+        write(a.resolve("mode.txt"), "across-databases\n");
+        Path out = tmp.getRoot().toPath().resolve("out");
+        try {
+            compare(b, a, out, true);
+            fail();
+        } catch (UsageException e) {
+            assertTrue(e.getMessage().contains("before: same-db"));
+            assertTrue(e.getMessage().contains("after: across-databases"));
+        }
+        assertFalse(Files.exists(out.resolve("comparison.csv")));
+    }
+
+    @Test
+    public void matchingModesCompareAndASnapshotWithoutModeFileIsSameDb() throws IOException {
+        Path b = snapshot("b", "public,t,1,x,,x\n");               // no mode.txt: an older snapshot
+        Path a = snapshot("a", "public,t,1,x,,x\n");
+        write(a.resolve("mode.txt"), "same-db\n");
+        assertEquals("same-db", SnapshotRunner.readMode(b));
+        assertEquals(2, compare(b, a, tmp.getRoot().toPath().resolve("out"), true).size());
+        Path c = snapshot("c", "public,t,1,x,,x\n");
+        Path d = snapshot("d", "public,t,1,x,,x\n");
+        write(c.resolve("mode.txt"), "across-databases\n");
+        write(d.resolve("mode.txt"), "across-databases\n");
+        assertEquals(2, compare(c, d, tmp.getRoot().toPath().resolve("out2"), true).size());
+    }
+
+    @Test
     public void aDirectoryWithoutASummaryIsRefused() throws IOException {
         Path empty = tmp.newFolder("empty").toPath();
         Path ok = snapshot("ok", "");

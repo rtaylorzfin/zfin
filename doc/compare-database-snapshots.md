@@ -78,6 +78,7 @@ shown in brackets; the variables exist so a wrapper can set them once):
 | `--with-hashes` | also write the per-row hashes |
 | `--with-rows` | also write every table's rows; implies `--with-hashes` `[ROWS=1]` |
 | `--force` | replace an existing snapshot in `--outdir` |
+| `--across-databases` | leave out ids that differ between independent loads (see below); use when the other snapshot is from another database |
 | `--registry FILE` | churn column rules (default: the bundled `churn_columns.tsv`) `[REGISTRY]` |
 | `--db`, `--host`, `--user`, `--jdbc-url` | another database than the stack's own `[DBNAME, PGHOST, PGUSER]`; `PGPASSWORD` is used if set |
 
@@ -128,18 +129,100 @@ the hash directory is about 4-5 GB. Without it the snapshot is faster and writes
 only `summary.csv`. The hashing and sorting happen in Postgres and the results are
 streamed to disk, so the JVM's memory use does not grow with table size.
 
+## Comparing two different databases (two stacks)
+
+Some ids are stable across reruns of one database but are assigned afresh by each
+independent load: `ptfs_psg_id` in `pheno_term_fast_search` is one (ZFIN-10350
+made it stable within a database, not across them). Compared across two stacks,
+such a column shows rows that differ with no real change. When the two snapshots
+come from different databases, take **both** with `--across-databases`:
+
+```bash
+z run -- ./server_apps/DB_maintenance/postgres/snapshot-table-summary --across-databases --with-rows --outdir cmp-out/base ...
+```
+
+The registry's `same-db` lines are then left out of the real hash (without the flag
+they count, as `include`). `genotype_figure_fast_search` has no such line: its
+`gffs_psg_id` and `gffs_pg_id` are churn columns in every mode.
+
+The trade-off: in this mode a `pheno_term_fast_search` row re-pointed to a different
+phenotype statement is not noticed, because without `ptfs_psg_id` the row is only
+(term, tag, is_direct). The content of `phenotype_observation_generated` is the
+backstop for that. Use the flag for cross-stack comparisons only, not for
+before/after on one database.
+
+The mode is recorded in `mode.txt` in the snapshot directory (`same-db` or
+`across-databases`; a snapshot without the file is `same-db`).
+`compare-table-summaries` **refuses** two snapshots taken in different modes (exit
+status 2, nothing written): their real hashes leave out different columns, so a
+report would be wrong or full of `n/a`. Retake the one that is out of step.
+
 ## When the rules get a table wrong
 
 If a table shows real churn that is only IDs or load bookkeeping, add an
 `exclude` line for it to `source/org/zfin/db/snapshot/churn_columns.tsv` (then
 `gradle dirtycopy`, or pass `--registry FILE`); if a meaningful integer `*_id`
-column is being left out, add an `include` line. See the comments in that file.
+column is being left out, add an `include` line; `same-db` is an `include` that
+becomes an exclude with `--across-databases`. See the comments in that file.
 
 To see what the rules leave out for particular tables before adding a line:
 
 ```bash
 ./server_apps/DB_maintenance/postgres/churn-columns ui.term_phenotype_display public.marker
+./server_apps/DB_maintenance/postgres/churn-columns --across-databases public.pheno_term_fast_search
 ```
 
 It prints one line per table, `schema|table|excluded_cols|meaningful_cols`, with
 each column list `;`-separated.
+
+## Possible future work
+
+**TODO: hash the referenced row's content instead of the id.** For an integer id that
+points into another regenerated table (today only `ptfs_psg_id`; formerly
+`gffs_psg_id` and `gffs_pg_id`), the snapshot would join to the parent row and hash
+its meaningful content (or the parent's real hash) in place of the id. "psg_id
+764154069" would become "the phenotype statement with this content".
+
+Why it is interesting: one mode would be right for both kinds of comparison, one
+database over time and two stacks. A row re-pointed to a different statement would
+be caught even across stacks, and the `same-db` kind and the `--across-databases`
+flag would not be needed.
+
+Cost: a join per referencing column in the snapshot, the parent table's own content
+rules, and a decision for ids that point at nothing.
+
+Open question, not settled: the tool should stay easy for someone else to run and
+understand. Hashing by reference removes a flag and a concept, which could make it
+simpler to use. But it makes "why does this row differ?" harder to explain, because
+the row's hash then depends on another table. Weigh that before building it.
+
+**TODO: extract the snapshot tools into their own repository.** The goal is a tool
+anyone can run against any PostgreSQL database, not only ZFIN's.
+
+What ties it to ZFIN today:
+- the `org.zfin.db.snapshot` package, and `ZfinProperties` / `zfin.properties`
+  (`ZFIN_PROPERTIES_PATH`, `JDBC_URL`) for the default connection;
+- the launchers run on `GROOVY_CLASSPATH`, which points at the deployed webapp
+  classes (`WEB-INF/classes`), so a change needs `gradle dirtycopy` first;
+- `churn_columns.tsv` is a classpath resource copied by `copyClasspathTemplates` in
+  `build.gradle`, and its lines are ZFIN tables;
+- the churn rules assume ZFIN conventions (integer `id` / `*_id` columns are
+  surrogates, ZDB IDs are text);
+- `z run`, the `$SOURCEROOT` paths and the `cmp-out/` convention in this document;
+- the tests are registered in `org.zfin.UnitTests` and `DbUnitTests`, and the
+  database test uses `TestConfiguration` and the test database.
+
+What extraction would need: a standalone build (for example one runnable jar with
+the PostgreSQL driver and Commons CSV), plain connection settings (host, port,
+database, user, password, or a JDBC URL) with no `zfin.properties`, the registry as
+a user-supplied file with ZFIN's copy kept in this repository and passed with
+`--registry`, and its own tests and CI (the database test would need a PostgreSQL
+service).
+
+Open question: whether a second repository and a release step are worth it before
+anyone outside ZFIN uses the tools.
+
+Once extracted, the tools could be the first "z extension": installed as a jar and run
+from the dev-stacks orchestrator as, say, `z tool db-compare <stack-a> <stack-b>`, with
+`z` handling stack names and output directories (details in the orchestrator's
+`docs/dev-stacks.md`, "Possible future work").

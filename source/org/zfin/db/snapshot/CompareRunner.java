@@ -113,6 +113,16 @@ public class CompareRunner {
     public void run() throws IOException {
         Map<String, Snap> bs = readSummary(before);
         Map<String, Snap> as = readSummary(after);
+        String bMode = SnapshotRunner.readMode(before);
+        String aMode = SnapshotRunner.readMode(after);
+        if (!bMode.equals(aMode)) {
+            throw new UsageException("the snapshots were taken in different modes (before: " + bMode + ", after: " + aMode
+                    + "), so their real hashes leave out different columns and cannot be compared."
+                    + " Take both with the same setting: --across-databases when the two come from different databases,"
+                    + " without it when they come from one database.");
+        }
+        out.println("Churn mode: " + bMode + (bMode.equals(SnapshotRunner.MODE_ACROSS_DATABASES)
+                ? " (registry 'same-db' columns are left out of the real hash)" : ""));
         boolean churn = Files.isDirectory(before.resolve(SnapshotRunner.HASHES))
                 && Files.isDirectory(after.resolve(SnapshotRunner.HASHES));
         boolean rowsPossible = writeRows && churn && Files.isDirectory(before.resolve(SnapshotRunner.ROWS))

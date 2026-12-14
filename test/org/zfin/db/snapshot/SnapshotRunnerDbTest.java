@@ -66,6 +66,48 @@ public class SnapshotRunnerDbTest {
         return dir;
     }
 
+    private Path snapshotWithRegistry(String name, boolean across) throws Exception {
+        Path reg = tmp.getRoot().toPath().resolve("registry.tsv");
+        Files.write(reg, (SCHEMA + ".g  same-db  grp\n").getBytes(StandardCharsets.UTF_8));
+        Path dir = tmp.getRoot().toPath().resolve(name);
+        SnapshotRunner.Options o = new SnapshotRunner.Options();
+        o.outdir = dir;
+        o.schemas = List.of(SCHEMA);
+        o.hashes = true;
+        o.registry = reg;
+        o.acrossDatabases = across;
+        new SnapshotRunner(conn, o, new PrintStream(new ByteArrayOutputStream())).run();
+        return dir;
+    }
+
+    @Test
+    public void acrossDatabasesLeavesOutTheSameDbColumnsAndRecordsTheMode() throws Exception {
+        exec("CREATE TABLE " + SCHEMA + ".g (grp int, name text)", "INSERT INTO " + SCHEMA + ".g VALUES (1,'a'),(2,'b')");
+        Path within = snapshotWithRegistry("within", false);
+        Path across = snapshotWithRegistry("across", true);
+        assertEquals("same-db", read(within.resolve("mode.txt")).trim());
+        assertEquals("across-databases", read(across.resolve("mode.txt")).trim());
+        String w = Files.readAllLines(within.resolve("summary.csv")).get(1);
+        String a = Files.readAllLines(across.resolve("summary.csv")).get(1);
+        assertTrue(w, w.startsWith(SCHEMA + ",g,2,"));
+        assertEquals("nothing excluded within one database", "", w.split(",", -1)[4]);
+        assertEquals("grp", a.split(",", -1)[4]);
+        assertEquals("the raw content hash is the same in both modes",
+                w.split(",")[3], a.split(",")[3]);
+        assertNotEquals("the real hash differs: it was computed over different columns", w.split(",")[5], a.split(",")[5]);
+        // like with like compares; unlike modes are refused
+        ByteArrayOutputStream console = new ByteArrayOutputStream();
+        new CompareRunner(across, snapshotWithRegistry("across2", true), tmp.getRoot().toPath().resolve("o1"), false,
+                new PrintStream(console)).run();
+        assertTrue(console.toString().contains("across-databases"));
+        try {
+            new CompareRunner(within, across, tmp.getRoot().toPath().resolve("o2"), false, new PrintStream(console)).run();
+            fail();
+        } catch (UsageException e) {
+            assertTrue(e.getMessage().contains("different modes"));
+        }
+    }
+
     private static List<String> sortedBody(Path p) throws Exception {
         List<String> lines = Files.readAllLines(p);
         return lines.subList(1, lines.size()).stream().sorted().collect(java.util.stream.Collectors.toList());

@@ -16,10 +16,11 @@ public final class ChurnColumnsCli {
             "Print one line per table: schema|table|excluded_cols|meaningful_cols (columns ';'-separated).",
             "  --schemas s1,s2   only these schemas (default: all user schemas)   [SCHEMAS]",
             "  --registry FILE   rules file (default: the bundled churn_columns.tsv) [REGISTRY]",
+            "  --across-databases  resolve registry 'same-db' lines as exclude (default: as include)",
             "  --db NAME  --host HOST  --user USER  --jdbc-url URL   as for snapshot-table-summary");
 
     static CliArgs.Spec spec() {
-        return new CliArgs.Spec().value("schemas", "SCHEMAS").value("registry", "REGISTRY")
+        return new CliArgs.Spec().value("schemas", "SCHEMAS").value("registry", "REGISTRY").bool("across-databases", null)
                 .value("db", "DBNAME").value("host", "PGHOST").value("user", "PGUSER").value("jdbc-url", null)
                 .bool("help", null).positionals();
     }
@@ -31,7 +32,8 @@ public final class ChurnColumnsCli {
                 out.println(USAGE);
                 return 0;
             }
-            ChurnRules rules = ChurnColumns.loadRegistry(a.get("registry") == null ? null : Path.of(a.get("registry")));
+            ChurnRules rules = ChurnColumns.loadRegistry(a.get("registry") == null ? null : Path.of(a.get("registry")))
+                    .acrossDatabases(a.has("across-databases"));
             try (Connection c = SnapshotDb.connect(a, env)) {
                 for (ChurnRules.TableColumns t : ChurnColumns.resolve(c, CliArgs.splitList(a.get("schemas")), a.positional(), rules).values()) {
                     out.println(t.schema + "|" + t.table + "|" + t.excludedList() + "|" + t.meaningfulList());

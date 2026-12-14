@@ -74,4 +74,54 @@ public class ChurnRulesTest {
         assertEquals("name", tc.meaningfulList());
         assertEquals("public.t", tc.fqn());
     }
+
+    @Test
+    public void sameDbLineIsIncludedWithinOneDatabaseAndExcludedAcrossDatabases() throws Exception {
+        String reg = "public.ptfs same-db ptfs_psg_id\n";
+        ChurnRules within = rules(reg);
+        assertFalse(within.isChurn("public.ptfs", "ptfs_psg_id", "integer", false));
+        assertTrue(rules(reg).acrossDatabases(true).isChurn("public.ptfs", "ptfs_psg_id", "integer", false));
+        assertTrue("other tables are not affected", rules(reg).acrossDatabases(true).isChurn("public.u", "x_id", "integer", false));
+        assertFalse("other columns are not affected", rules(reg).acrossDatabases(true).isChurn("public.ptfs", "term", "text", false));
+    }
+
+    @Test
+    public void sameDbBeatsAnAutoRuleBothWays() throws Exception {
+        // an integer *_id the auto rule would drop: kept within one database, dropped across two either way
+        ChurnRules r = rules("public.t same-db a_id\n");
+        assertFalse(r.isChurn("public.t", "a_id", "integer", false));
+        assertTrue(r.acrossDatabases(true).isChurn("public.t", "a_id", "integer", false));
+    }
+
+    @Test
+    public void aLaterLineOverridesSameDb() throws Exception {
+        ChurnRules r = rules("public.t same-db c\npublic.t exclude c\n").acrossDatabases(false);
+        assertTrue(r.isChurn("public.t", "c", "text", false));
+        ChurnRules r2 = rules("public.t same-db c\npublic.t include c\n").acrossDatabases(true);
+        assertFalse(r2.isChurn("public.t", "c", "text", false));
+    }
+
+    @Test
+    public void anUnknownLineTypeIsAnErrorNotSilentlyIgnored() throws Exception {
+        try {
+            rules("public.t samedb c\n");
+            fail();
+        } catch (UsageException e) {
+            assertTrue(e.getMessage().contains("samedb"));
+        }
+    }
+
+    @Test
+    public void theBundledRegistryTreatsThePhenotypeIdsAsDescribed() throws Exception {
+        ChurnRules within = ChurnColumns.loadRegistry(null);
+        assertFalse(within.isChurn("public.pheno_term_fast_search", "ptfs_psg_id", "integer", false));
+        assertTrue("gffs ids are churn by the auto rule in every mode",
+                within.isChurn("public.genotype_figure_fast_search", "gffs_psg_id", "integer", false));
+        assertTrue(within.isChurn("public.genotype_figure_fast_search", "gffs_pg_id", "integer", false));
+        ChurnRules across = ChurnColumns.loadRegistry(null).acrossDatabases(true);
+        assertTrue(across.isChurn("public.pheno_term_fast_search", "ptfs_psg_id", "integer", false));
+        assertTrue(across.isChurn("public.genotype_figure_fast_search", "gffs_psg_id", "integer", false));
+        assertFalse("the other registry includes are unaffected",
+                across.isChurn("public.expression_term_fast_search", "etfs_xpatres_pk_id", "integer", false));
+    }
 }

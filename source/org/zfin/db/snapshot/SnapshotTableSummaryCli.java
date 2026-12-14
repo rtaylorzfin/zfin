@@ -24,6 +24,8 @@ public final class SnapshotTableSummaryCli {
             "  --with-rows        also write every table's rows (implies --with-hashes) [ROWS=1]",
             "  --force            replace an existing snapshot in DIR",
             "  --registry FILE    churn column rules (default: the bundled churn_columns.tsv) [REGISTRY]",
+            "  --across-databases leave out ids that differ between independent loads (registry 'same-db'",
+            "                     lines); use when the other snapshot is from another database",
             "  --db NAME          database (default: the stack's own, from zfin.properties) [DBNAME]",
             "  --host HOST        database host                                         [PGHOST]",
             "  --user USER        database user                                         [PGUSER]",
@@ -34,7 +36,7 @@ public final class SnapshotTableSummaryCli {
         return new CliArgs.Spec()
                 .value("outdir", "OUTDIR").value("tables", "TABLES").value("schemas", "SCHEMAS")
                 .value("exclude", "EXCLUDE").bool("with-hashes", null).bool("with-rows", "ROWS")
-                .bool("force", null).value("registry", "REGISTRY").value("db", "DBNAME")
+                .bool("force", null).bool("across-databases", null).value("registry", "REGISTRY").value("db", "DBNAME")
                 .value("host", "PGHOST").value("user", "PGUSER").value("jdbc-url", null)
                 .bool("help", null);
     }
